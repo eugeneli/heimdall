@@ -1,0 +1,11 @@
+# tested versions in the comments; install torch and torchvision from PyTorch's CUDA index first
+torch                   # 2.14.1+cu130
+torchvision             # 0.29.1+cu130
+triton-windows          # 3.9.0.post30
+comfy-kitchen           # 0.2.42 (int8 / NVFP4 kernels; a separate package, not ComfyUI)
+av                      # 19.0.2
+numpy                   # 2.5.4
+scipy                   # 1.18.1
+safetensors             # 0.8.0
+spandrel                # 0.4.2 (SPAN)
+opencv-python-headless  # 5.1.0.95

@@ -1,0 +1,13 @@
+standalone/recavsr: model code for ReCaVSR, Apache License 2.0 (LICENSE-APACHE).
+
+attention.py, cache.py, dit.py, flashdecoder.py and session.py come from ComfyUI-ReCaVSR
+(https://github.com/PedroMarinhoDev/ComfyUI-ReCaVSR), whose README and NOTICE state that this model code, ported
+from ReCaVSR (https://github.com/kopperx/ReCaVSR) by Xijun Wang, Xin Li, Suhang Yao, Zirui Lang, Bingchen Li and
+Zhibo Chen, University of Science and Technology of China, stays under the Apache License 2.0. The rest of that pack is
+GPL-3.0 and is not used here.
+
+Changes made here (2026-12): the model code runs on this project's own layers (../layers.py) and loader (loader.py)
+instead of ComfyUI; the unused ComfyAttention module and the colour corrections are removed.
+
+The transformer is Wan2.2 TI2V-5B (Alibaba Wan team, Apache License 2.0) with ReCaVSR's adapters merged in. Weights:
+https://huggingface.co/kopper/ReCaVSR (Apache-2.0 per its model card, checked 2026-12-14).

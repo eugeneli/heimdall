@@ -1,0 +1,894 @@
+"""The window's side of everything: the open video, its project file, settings, previews and the engine process. No torch."""
+import ctypes, hashlib, json, os, shutil, subprocess, sys, threading, time
+from ctypes import wintypes
+from fractions import Fraction
+from pathlib import Path
+
+from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
+
+import media, sizing as S
+from fix import Fixer
+from player import Player
+from render import Render
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = Path(os.environ.get("UPSCALER_DATA_DIR") or Path(os.environ.get("LOCALAPPDATA", str(ROOT))) / "Upscaler")
+HIDDEN, LOW = 0x08000000, 0x00004000          # no console window; below normal priority
+IDLE_UNLOAD_S = 300
+PYTHON = str(Path(sys.executable).with_name("python.exe")) if Path(sys.executable).name.lower() == "pythonw.exe" else sys.executable    # helpers: a hidden console
+VIDEO = "*.mp4 *.mkv *.avi *.mov *.m4v *.wmv *.mpg *.mpeg *.ts *.m2ts *.webm *.vob *.flv *.3gp".split()
+
+
+def write_json(path, d):
+    """in one step, and safely on the disk before the old file goes: there is always a whole one"""
+    tmp = Path(str(path) + ".tmp")
+    with open(tmp, "w", encoding="utf8") as f: f.write(json.dumps(d, indent=1)); f.flush(); os.fsync(f.fileno())
+    for k in range(20):
+        try: os.replace(tmp, path); return
+        except PermissionError:                                              # a virus scanner or a backup is looking at it
+            if k == 19: raise
+            time.sleep(.02)
+
+
+def read_json(path, default):
+    try: return json.loads(Path(path).read_text(encoding="utf8"))
+    except (OSError, ValueError): return default
+
+
+def time_label(sec, whole=False):
+    sec = max(0, int(sec)); h, m, s = sec // 3600, sec % 3600 // 60, sec % 60
+    return f"{h}:{m:02d}:{s:02d}" if h or whole else f"{m}:{s:02d}"
+
+
+def length_label(sec):
+    m = round(sec / 60)
+    return f"{int(sec)} s" if sec < 90 else f"{m // 60} h {m % 60} min" if m >= 60 else f"{m} min"
+
+
+def read_gpu():
+    """name, total and free memory from the driver's own library (no CUDA)"""
+    none = dict(name="", total=0, free=0)
+    try:
+        N = ctypes.WinDLL("nvml.dll"); N.nvmlInit_v2(); h = ctypes.c_void_p()
+        if N.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(h)): return none
+        b = ctypes.create_string_buffer(96); N.nvmlDeviceGetName(h, b, 96)
+        m = (ctypes.c_ulonglong * 3)(); N.nvmlDeviceGetMemoryInfo(h, m); N.nvmlShutdown()
+        return dict(name=b.value.decode(), total=m[0] / S.GB, free=m[1] / S.GB)
+    except (OSError, AttributeError): return none
+
+
+class JobObject:
+    """Windows ends everything in it, children of children too, when it is closed or when this window is gone for any reason"""
+    def __init__(self, handle):
+        self.K = K = ctypes.WinDLL("kernel32", use_last_error=True); K.CreateJobObjectW.restype = ctypes.c_void_p
+        info = (ctypes.c_ulonglong * 18)(); info[2] = 0x2000            # JOBOBJECT_EXTENDED_LIMIT_INFORMATION, LimitFlags = KILL_ON_JOB_CLOSE
+        self.h = ctypes.c_void_p(K.CreateJobObjectW(None, None))
+        if not (K.SetInformationJobObject(self.h, 9, info, ctypes.sizeof(info)) and K.AssignProcessToJobObject(self.h, ctypes.c_void_p(handle))):
+            print("job object failed:", ctypes.get_last_error(), file=sys.stderr)
+
+    def release(self):
+        """let go of the processes: they outlive this window"""
+        info = (ctypes.c_ulonglong * 18)(); self.K.SetInformationJobObject(self.h, 9, info, ctypes.sizeof(info)); self.end()
+
+    def end(self):
+        h, self.h = self.h, None
+        if h: self.K.CloseHandle(h)
+
+
+class Process(QObject):
+    """a helper process that talks JSON lines; its messages arrive in the window's thread"""
+    message = Signal(object, dict)
+
+    def __init__(self, args, log, low=False):
+        super().__init__(); self.log = open(log, "a", encoding="utf8")
+        self.p = subprocess.Popen([PYTHON, "-I", "-X", "utf8", *map(str, args)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=self.log, text=True, encoding="utf8", creationflags=HIDDEN | (LOW if low else 0), cwd=str(ROOT))
+        self.group = JobObject(int(self.p._handle)); threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        try:
+            for l in self.p.stdout:
+                try: m = json.loads(l)
+                except ValueError: continue
+                self.message.emit(self, m)
+            code = self.p.wait(); self.end(); self.message.emit(self, dict(event="ended", code=code))
+        except RuntimeError: pass                        # the window has gone already
+
+    def end(self):
+        """nothing of it stays: no children, no open log"""
+        self.group.end(); self.log.close()
+
+    def note(self, *x):
+        if not self.log.closed: print(*x, file=self.log, flush=True)
+
+    def send(self, **m):
+        try: self.p.stdin.write(json.dumps(m) + "\n"); self.p.stdin.flush()
+        except (OSError, ValueError): pass
+
+    def close(self, now=False):
+        """let it finish by itself, or end it at once with all its children"""
+        try: self.p.stdin.close()
+        except (OSError, ValueError): pass
+        if now: self.end()
+
+
+# ============================================================================================== the compiled GPU programs (kernels)
+KERNELS = Path(os.environ.get("TRITON_CACHE_DIR") or DATA / "kernels")
+
+
+def kernel_state():
+    """what the kernels depend on: the compiler, the card and the kernels' code (not the driver). Another value: they are stale"""
+    from importlib import metadata
+    h = hashlib.sha1()
+    for name in ("triton", "triton-windows"):
+        try: h.update(f"{name} {metadata.version(name)}".encode())
+        except metadata.PackageNotFoundError: pass
+    h.update(read_gpu()["name"].encode())
+    for f in sorted([*ROOT.glob("*.py"), *(ROOT / "standalone").rglob("*.py")]):
+        t = f.read_bytes()
+        if b"import triton" in t: h.update(t.replace(b"\r\n", b"\n"))
+    return h.hexdigest()[:16]
+
+
+def kernel_files(): return sum(1 for f in KERNELS.rglob("*") if f.is_file()) if KERNELS.exists() else 0
+
+
+# ============================================================================================== settings
+AUTO = dict(small_faces="span", detail="light", grain="auto", steady="auto", format="x264", crf=14, tilted="on", face_limit=[52, 60], match=0.85, deblock=True)
+HELP = {
+    "ai_size": ("Model size", "The size the model works at. A larger size gives more detail but renders more slowly. The suggested size is the largest that fits the memory limit."),
+    "output": ("Output size", "The size of the finished video."),
+    "small_faces": ("Small faces", "How faces too small for the model are handled. SPAN sharpens them gently without inventing features. Bicubic only "
+                                   "enlarges them."),
+    "detail": ("Keep original detail", "Restores real detail the model redrew, such as text, logos and thin lines. Stronger settings stay closer to the original but look softer. "
+                                     "Off is the sharpest, but small faces can warp."),
+    "grain": ("Grain", "Restores the original's grain, which the model removes. It makes the files bigger."),
+    "steady": ("Steady detail", "Stops fine detail from shimmering when the camera moves. Auto uses it only in those shots."),
+    "format": ("Video format", "H.264 plays almost everywhere. AV1 makes smaller files, but older devices may not play it."),
+    "deinterlace": ("Deinterlacing", "For interlaced video. Full motion is the smoothest, but it doubles the render time."),
+    "crf": ("File quality", "Lower numbers keep more detail and make bigger files."),
+    "tilted": ("Tilted faces", "Turns tilted faces upright for the model, then back. It handles upright faces better."),
+    "face_limit": ("Face size limit", "Faces smaller than this (their height in the original) use the Small faces setting. In between, the two are blended."),
+    "match": ("Match colors", "Keeps brightness and color close to the original. Without it, dark areas get darker."),
+    "deblock": ("Reduce blocks", "Softens the square blocks that heavy compression leaves in old files."),
+}
+CHOICES = {
+    "small_faces": [("span", "SPAN"), ("bicubic", "Bicubic"), ("ai", "Leave to the model")],
+    "detail": [("light", "Light"), ("auto", "Auto"), ("strong", "Strong"), ("off", "Off")],
+    "grain": [("auto", "Original"), ("off", "Off")],
+    "steady": [("auto", "Auto"), ("on", "On"), ("off", "Off")],
+    "format": [("x264", "H.264, 10-bit"), ("av1", "AV1, 10-bit")],
+    "tilted": [("on", "On"), ("off", "Off")],
+    "face_limit": [([40, 48], "40 to 48 px"), ([52, 60], "52 to 60 px"), ([70, 80], "70 to 80 px")],
+    "match": [(1.0, "100%"), (0.85, "85%"), (0.5, "50%"), (0.0, "Off")],
+    "deblock": [(True, "Light"), (False, "Off")],
+}
+BITS = {"x264": 0.30, "av1": 0.20}            # per pixel at the best quality: twice what test clips needed
+CRF = {"x264": ([14, 16, 18, 20], 14), "av1": ([16, 20, 24, 28], 16)}
+PREVIEW_KEYS = ("small_faces", "detail", "grain", "steady", "tilted", "face_limit", "match", "deblock")      # besides the sizes: what changes a preview's picture
+
+
+class App(QObject):
+    changed = Signal(); settingsChanged = Signal(); previewsChanged = Signal(); jobChanged = Signal(); thumbsChanged = Signal()
+    engineChanged = Signal(); noticesChanged = Signal(); buildChanged = Signal(); spotsChanged = Signal(); keysChanged = Signal(); hereChanged = Signal(); thumbReady = Signal(int, int)
+    THUMBS = 14
+
+    def __init__(self):
+        super().__init__(); DATA.mkdir(parents=True, exist_ok=True)
+        self.data, self.old_engine, self.faces, self.scanned, self.scan_failed, self.scan_part, self.spots = DATA, None, [], False, False, None, []
+        self.player = Player(); self.player.frameChanged.connect(self._moved)
+        self.player.failed.connect(lambda t: self.notice("read", "This part of the video can't be shown. " + t))
+        self.path = self.src = self.info = self.dir = self.index = self.cuts = self.scan = self.engine = self.job = None
+        self.mode, self.kind, self.cut_part = "off", {}, 0                # how the open video is deinterlaced; what is known about that
+        self.project, self.notices, self.thumbs, self.clips, self.serial, self.loaded = {}, {}, {}, {}, 0, False
+        self.learned_all = read_json(DATA / "measurements.json", {}); self.gpu = read_gpu(); self.prefs = read_json(DATA / "app.json", {})
+        if isinstance(self.prefs.get("volume"), (int, float)): self.player._volume = min(1.0, max(.01, self.prefs["volume"]))
+        self.player.mutedChanged.connect(lambda: (self.prefs.update(volume=round(self.player._volume, 3)), self.save_timer.start()))
+        self.over = False; self._delete_rest()
+        self.unload_timer = QTimer(self); self.unload_timer.setSingleShot(True); self.unload_timer.setInterval(IDLE_UNLOAD_S * 1000)
+        self.unload_timer.timeout.connect(self.unload)
+        self.save_timer = QTimer(self); self.save_timer.setSingleShot(True); self.save_timer.setInterval(1500); self.save_timer.timeout.connect(self.save)
+        self.thumbReady.connect(self._thumb); self.spotsChanged.connect(self.hereChanged); self.unloaded = 0.0
+        self.spot_timer = QTimer(self); self.spot_timer.setSingleShot(True); self.spot_timer.setInterval(700); self.spot_timer.timeout.connect(lambda: self.info and self._find_spots())
+        self.build, self.build_skip, self.kernel_state = None, set(), None      # the build in progress; sizes not to try again today
+
+        def state(): self.kernel_state = kernel_state()                       # (half a second: not in the window's thread)
+        threading.Thread(target=state, daemon=True).start()
+        self.build_timer = QTimer(self); self.build_timer.setSingleShot(True); self.build_timer.timeout.connect(self._build); self.build_timer.start(2000)
+        self.render = Render(self); self.render.partsChanged.connect(self._parts_moved); self.fixer = Fixer(self)
+
+    # ============================================================ the video
+    def _seconds(self): return self.info["frames"] / float(self.info["fps"])
+
+    isOpen = Property(bool, lambda s: s.info is not None, notify=changed)
+    fileName = Property(str, lambda s: Path(s.path).name if s.info else "", notify=changed)
+    fileInfo = Property(str, lambda s: f"{s.info['w']}x{s.info['h']}, {float(s.info['fps']):.4g} fps, {length_label(s._seconds())}" if s.info else "", notify=changed)
+    aspect = Property(float, lambda s: s.info["w"] / s.info["h"] if s.info else 4 / 3, notify=changed)
+    total = Property(int, lambda s: s.info["frames"] if s.info else 0, notify=changed)
+    hasAudio = Property(bool, lambda s: bool(s.info and s.info["audio"]), notify=changed)
+    durationText = Property(str, lambda s: time_label(s._seconds()) if s.info else "0:00", notify=changed)
+
+    @Slot(float, result=str)
+    def timeAt(self, frame):
+        return time_label(frame / float(self.info["fps"]), self._seconds() >= 3600) if self.info else "0:00"
+
+    @Slot(float)
+    def jump(self, seconds):
+        self.player.goto(self.player.target + round(seconds * float(self.info["fps"])))
+
+    @Slot(QObject)
+    def browse(self, window):
+        f = self._dialog(window, "Open video", None)
+        if f: self.open(f)
+
+    def save_dialog(self, window, path): return self._dialog(window, "Save upscaled video as", path)
+
+    def _dialog(self, window, title, save):
+        """Windows' own open dialog, or with a suggested path the one for saving"""
+        D, P, W = wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR
+
+        class OFN(ctypes.Structure):
+            _fields_ = [("size", D), ("owner", P), ("inst", P), ("filter", P), ("cf", P), ("ncf", D), ("fi", D), ("file", P), ("nfile", D), ("ft", P), ("nft", D),
+                        ("dir", W), ("title", W), ("flags", D), ("off", wintypes.WORD), ("ext", wintypes.WORD), ("defext", W), ("cust", P), ("hook", P),
+                        ("tmpl", W), ("r1", P), ("r2", D), ("fx", D)]
+        buf = ctypes.create_unicode_buffer(str(save.name) if save else "", 4096); flt = ctypes.create_unicode_buffer("MP4 video\0*.mp4\0\0" if save else "Videos\0" + ";".join(VIDEO) + "\0All files\0*.*\0\0")
+        o = OFN(); o.size = ctypes.sizeof(o); o.owner = int(window.winId()); o.filter = ctypes.addressof(flt); o.file = ctypes.addressof(buf); o.nfile = 4096
+        o.title = title; o.flags = 0x80000 | 0x800 | 0x8 | 0x4 | (0 if save else 0x1000)      # explorer style, path (and file) must exist, keep the folder
+        if save: o.dir = str(save.parent); o.defext = "mp4"
+        C = ctypes.windll.comdlg32; return buf.value if (C.GetSaveFileNameW if save else C.GetOpenFileNameW)(ctypes.byref(o)) else None
+
+    @Slot(QUrl)
+    def openUrl(self, u):
+        if u.isLocalFile(): self.open(u.toLocalFile())
+
+    def project_dir(self, path):
+        st = os.stat(path); return DATA / "projects" / hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:12]
+
+    def where(self, path):
+        """(project folder, file to read, way of deinterlacing) of a video. A deinterlaced one has other frame numbers, so it is a project
+        of its own inside the first one"""
+        import deinterlace
+        d = self.project_dir(path); k = read_json(d / "source.json", {}); mode = k.get("deinterlace") or ("double" if (k.get("share") or 0) > .5 else "off")
+        fill = k.get("grid") if k.get("fill") else None
+        if mode == "off" and not fill: return d, path, mode
+        f = d / (("filled" if mode == "off" else f"fields_{mode}") + ("_filled" if fill and mode != "off" else "")); return f, deinterlace.make(f / "source.dei", path, mode, k.get("order", "tff"), fill), mode
+
+    def _fields(self, **k):
+        """remember something about the open video's fields"""
+        d = self.project_dir(self.path); d.mkdir(parents=True, exist_ok=True); self.kind = {**read_json(d / "source.json", {}), **k}; self.kind = {a: b for a, b in self.kind.items() if b is not None}; write_json(d / "source.json", self.kind)
+
+    def _gap_text(self):
+        if self.kind.get("even"): return f"Uneven frame rate: evened out to {float(Fraction(self.kind['grid']['fps'])):.4g} fps."
+        n = self.kind.get("holes") or 0; return (f"{n} missing frame{'s' * (n != 1)}" + " and " * bool(self.kind.get("damaged")) if n else "") + (("damaged" if n else "Damaged") + " frames" if self.kind.get("damaged") else "") + ": the one before is shown there, so the sound stays in sync."
+
+    def _again(self, text=None):
+        """the open video once more, with another way of deinterlacing, at the same place and with the same settings"""
+        t, st, was, vol = self.player.target / float(self.info["fps"]), dict(self.project["settings"]), self.src, self.path; self.open(self.path)
+        if self.src != was and self.path == vol:
+            if not self.project["settings"] and not self.project["previews"] and not self.project.get("render"): self.project["settings"] = st; self._settings_moved()
+            self.player.goto(round(t * float(self.info["fps"])))
+        if text: self.notice("interlaced", text)
+
+    @Slot(str)
+    def open(self, path):
+        path = str(Path(path).resolve())
+        if self.render.busy(): self.notice("engine", "Pause the render to open another video."); return
+        try:
+            if os.path.isdir(path): raise ValueError("it is a folder")
+            st = os.stat(path); d, src, mode = self.where(path); info = media.probe(src)
+            if path.lower().endswith(".dei"): raise ValueError("open the video itself")
+        except Exception as e: self.notice("open", f"{Path(path).name} can't be opened: {e}"); return
+        if self.fixer.p: self.notice("engine", "Fixes are being put into the video. Wait for it before you open another one."); return
+        self.close_video(); self.notices.clear()
+        self.path, self.src, self.mode, self.info, self.dir = path, src, mode, info, d; self.kind = read_json(self.project_dir(path) / "source.json", {}); self.dir.mkdir(parents=True, exist_ok=True)
+        f = self.dir / "project.json"; p = self.project = read_json(f, None); whole = p is not None
+        if not whole and f.exists(): os.replace(f, f.with_name("project_damaged.json"))        # (kept: nothing is thrown away)
+        p = self.project = p or {}
+        p.setdefault("version", 1); p.setdefault("settings", {}); p["source"] = dict(path=path, size=st.st_size, mtime_ns=st.st_mtime_ns)
+        p["previews"] = [x for x in p.get("previews", []) if (self.dir / x["file"]).exists()]
+        if whole: self._tidy()
+        self.index = media.Index(info["t0"], info["tb"], info["fps"], info["frames"]); self.clip = media.Clip(src, self.index); self.cuts, self.clips = None, {}; self.faces, self.scanned, self.scan_failed, self.scan_part, self.cut_part = [], False, False, None, 0
+        self.player.open(path, info, self.clip); self.player.right.clip_at = self._preview_clip
+        self.gpu = read_gpu(); t = S.card_status(self.gpu["name"], self.gpu["total"])[1]
+        if t: self.notices["card"] = t
+        if self.kind.get("fill"): self.notices["timing"] = self._gap_text()
+        if info["turned"]: self.notices["turned"] = "This video is stored sideways and only turned by the player. The finished one will be sideways."
+        self._check_size(); self.changed.emit(); self.keysChanged.emit(); self.settingsChanged.emit(); self.previewsChanged.emit(); self.noticesChanged.emit()
+        self.scan = Process([ROOT / "gui" / "analyse.py", src, self.dir], self.dir / "analyse.log", low=True); self.scan.message.connect(self._scanned)
+        self.render.opened(); self.fixer.opened(); self._find_spots(); self.fixer.listChanged.emit(); self.fixer.stripChanged.emit()
+        self.player.goto(min(p.get("position", 0), info["frames"] - 1)); self._make_thumbs()
+        self.build_timer.start(2000)
+
+    @staticmethod
+    def read(f): return read_json(f, None)
+
+    def _tidy(self):
+        """what a crash or a cancelled job left in this project's folder"""
+        import shutil
+        p = self.project; keep = {x["file"] for x in p["previews"]}; ids = {x["id"] for x in p.get("fixes", []) + p.get("compared", [])}
+        for f in self.dir.glob("preview_*.mp4*"):
+            if f.name not in keep: self._gone(f.unlink)
+        for d in self.dir.glob("fixes/fix_*"):
+            if d.name not in ids: shutil.rmtree(d, ignore_errors=True)
+
+    @staticmethod
+    def _gone(f):
+        try: f()
+        except OSError: pass
+
+    def close_video(self):
+        if self.info:
+            self.save(); self.cancel(); self.fixer.closed(); self.render.closed(); self.player.close()
+            if self.scan: self.scan.close(now=True); self.scan = None
+        self.thumbs = {}; self.serial += 1; self.thumbsChanged.emit()
+
+    # ---- closing: keep the work on this video or delete it
+    def _work(self):
+        """the open video's folder and what is in it, or None. Every way of deinterlacing it has a folder inside"""
+        if not self.info or self.dir is None: return None
+        top = DATA / "projects" / self.dir.relative_to(DATA / "projects").parts[0]; N = [0, 0, 0, 0]
+        for d in [top, *(x for x in top.iterdir() if x.is_dir())]:
+            p = self.project if d == self.dir else read_json(d / "project.json", None)
+            if not p: continue
+            import render
+            if render.alive(d): return None                                  # a render is at work in there
+            r = p.get("render"); N[0] += sum(not x.get("fix") for x in p.get("previews", [])); N[1] += len(p.get("fixes", [])); N[2] += len(p.get("to_fix", [])); N[3] += bool(r and not r.get("finished"))
+        return (top, N) if any(N) else None
+
+    @Slot(result=str)
+    def workText(self):
+        """what closing has to ask about, or nothing"""
+        w = self._work()
+        if not w: return ""
+        self.save(); size = 0
+        for f in w[0].rglob("*"):
+            try: size += f.stat().st_size if f.is_file() else 0
+            except OSError: pass
+        a, b, c, d = w[1]; T = [f"{n} {x}{e * (n != 1)}" for n, x, e in ((a, "preview", "s"), (b, "fix", "es"), (c, "mark", "s")) if n] + ["an unfinished render"] * bool(d)
+        return ", ".join(T) + (f" ({size / 2 ** 30:.1f} GB)" if size > 2 ** 29 else f" ({max(1, size / 2 ** 20):.0f} MB)") + "."
+
+    @Slot()
+    def quit(self, delete=False):
+        if self.over: return
+        self.over = True; w = self._work() if delete else None; self.build_timer.stop(); self.close_video(); self.unload(); self.build_timer.stop(); self.player.shutdown()
+        if w: self._delete_work(w[0])
+
+    @Slot()
+    def quitAndDelete(self): self.quit(True)
+
+    def _delete_work(self, top):
+        import gc
+        self.save_timer.stop(); self.info = None; self.index.pts = None; self.index = self.clip = None; self.clips = {}; self.prefs.pop("last_video", None); gc.collect()      # (a mapped file can't be deleted)
+        if self.old_engine:
+            try: self.old_engine.p.wait(8)
+            except subprocess.TimeoutExpired: pass
+            self.old_engine.close(now=True)                                  # and its children
+        for _ in range(20):                                                  # helpers that were just ended still hold files for a moment
+            shutil.rmtree(top, ignore_errors=True)
+            if not top.exists(): break
+            time.sleep(.15)
+        else: self.prefs["delete"] = [*self.prefs.get("delete", []), top.name]      # the next start tries again
+        self.save()
+
+    def _delete_rest(self):
+        """work that should have gone with the last window but was held open"""
+        L = [n for n in self.prefs.pop("delete", []) if len(n) == 12 and n.isalnum()]
+        for n in L: shutil.rmtree(DATA / "projects" / n, ignore_errors=True)
+        left = [n for n in L if (DATA / "projects" / n).exists()]
+        if left: self.prefs["delete"] = left                                 # still held open: next time
+        if L: self.save()
+
+    def _moved(self):
+        if self.player.following: return
+        self.hereChanged.emit(); self.save_timer.start(); s = self._flip()
+        if s != getattr(self, "_flip_was", None): self._flip_was = s; self.previewsChanged.emit()
+
+    def save(self):
+        try:
+            if self.info: self.prefs["last_video"] = self.path; self.project["position"] = self.player.target; write_json(self.dir / "project.json", self.project)
+            write_json(DATA / "app.json", self.prefs)
+        except OSError as e: self.notice("save", f"The project can't be saved ({e.strerror}). Check the free space on {DATA.drive or 'the disk'}.")
+        else: self.dismiss("save") if "save" in self.notices else None
+
+    # ---- the background look at the file
+    def _scanned(self, p, m):
+        if p is not self.scan: return
+        e = m["event"]
+        if e == "index":
+            import numpy as np
+            pts = np.load(self.dir / "index.npy", mmap_mode="r"); self.index.pts, self.index.frames = pts, len(pts)
+            if len(pts) != self.info["frames"]: self.info["frames"] = self.player.total = len(pts); self.changed.emit(); self.settingsChanged.emit()
+            self.player.refresh()
+        elif e == "timing":
+            if self.src == self.path: self._fields(grid=m["grid"], holes=m["holes"], even=m["even"] or None)
+        elif e == "interlaced":
+            self._fields(share=m["share"], order=m["order"]); x = m["share"] or 0; own = self.kind.get("deinterlace"); self.keysChanged.emit()
+            used = self.project["previews"] or self.project.get("fixes") or self.project.get("render") or self.job or self.fixer.state; gaps, even = self.kind.get("holes"), self.kind.get("even")
+            if (gaps or even) and self.kind.get("grid"):
+                if used: self.notice("timing", "Uneven frame rate: the finished video will drift away from its sound." if even else f"{gaps} frames are missing in this video, so the finished one will run ahead of the sound.")
+                else:
+                    self._fields(fill=True); self.notice("timing", self._gap_text())
+                    if not (x > .5 and not own): QTimer.singleShot(0, lambda p=self.path: self.path == p and self.src == p and self._again())
+            if x > .5 and not own:
+                if used:
+                    self._fields(deinterlace="off"); own = "off"               # work that is there already stays as it is
+                else: QTimer.singleShot(0, lambda p=self.path: self.path == p and self.src == p and self._again(f"Interlaced video: deinterlaced to {2 * float(self.info['fps']):.4g} fps. Change it in Settings."))
+            if own == "off" and x > .5: self.notice("interlaced", "Interlaced video: moving edges will look like combs. Turn on Deinterlacing in Settings.")
+            elif .2 < x <= .5 and not own: self.notice("interlaced", "Parts look interlaced. If moving edges look like combs, turn on Deinterlacing in Settings.")
+        elif e == "scanning": self.cut_part = m["part"]
+        elif e == "cuts": self.cuts = m["cuts"]
+        elif e == "faces": self.faces += m["faces"]; self.scan_part = m["done"] / max(1, m["total"]); self.spot_timer.isActive() or self.spot_timer.start()
+        elif e == "scanned": self.scanned = True; self._find_spots()
+        elif e == "failed" and self.kind.get("grid") and not self.kind.get("fill") and not self.job and not self.fixer.state and not self.project.get("render"):
+            self._fields(fill=True, damaged=True); QTimer.singleShot(0, lambda p=self.src: self.src == p and self._again())
+        elif e == "failed": self.scan_failed = True; self.notice("scan", "Part of this video couldn't be analysed, so it may be damaged. Previews still work where it can be read.")
+
+    def scan_text(self):
+        return "" if self.scanned else "Looking for scene changes..." + (f" {self.cut_part:.0%}" if self.cut_part else "") if self.scan_part is None else f"Looking for faces... {self.scan_part:.0%}"
+
+    # ---- spots to check: "look here", not "this is bad"
+    def _find_spots(self):
+        """from the first look at the file, then from the render's own closer look, plus the user's marks"""
+        import bisect
+        out, n = [], self.info["frames"]; E = [0] + [c for c in self.cuts or [] if 0 < c < n] + [n]; hi = self.value("face_limit")[1]; G = {}; R = self.render.found()
+        for f, px, tilt, votes in self.faces:
+            k = bisect.bisect_right(E, f) - 1; kind = "Small face" if px < hi else "Tilted face" if tilt is not None and abs(tilt) >= 35 and px <= 210 else None
+            if kind and 0 <= k < len(E) - 1: G.setdefault((k, kind), []).append((f, votes))
+        for (k, kind), L in G.items():
+            if sum(v for _, v in L) < 2: continue                             # a single hit is mostly a false alarm
+            lo, b = max(E[k], min(f for f, _ in L) - 30), min(E[k + 1], max(f for f, _ in L) + 30)
+            if kind == "Small face" or not any(x <= lo < y for x, y, _, _ in R): out.append((lo, b, kind))
+        for _, _, T, M in R:
+            out += [(a, b + 1, "Tilted face") for a, b in T]
+            for f in sorted(M):
+                if out and out[-1][2] == "Missed face" and f - out[-1][1] < 100: out[-1] = (out[-1][0], f + 1, "Missed face")
+                else: out.append((f, f + 1, "Missed face"))
+        out += [(f, f + 1, "Marked by you") for f in self.project.get("to_fix", [])]; gap = float(self.info["fps"]); S2 = []
+        for lo, b, kind in sorted(out):
+            if S2 and lo <= S2[-1]["hi"] + gap: S2[-1]["hi"] = max(S2[-1]["hi"], b); S2[-1]["kinds"] += [kind] if kind not in S2[-1]["kinds"] else []
+            else: S2.append(dict(lo=lo, hi=b, kinds=[kind]))
+        S2 = [dict(lo=s["lo"], hi=s["hi"], text=", ".join(s["kinds"])) for s in S2]
+        if S2 != self.spots: self.spots = S2; self.spotsChanged.emit()
+
+    def _spot(self):
+        f = self.player.target; i = next((i for i, s in enumerate(self.spots) if s["lo"] <= f < s["hi"]), -1); n = len(self.spots)
+        return dict(count=n, pos=i + 1, text=f"{i + 1} of {n}: {self.spots[i]['text']}" if i >= 0 else f"{n} spot{'' if n == 1 else 's'} to check")
+
+    spotInfo = Property("QVariantMap", lambda s: s._spot() if s.info else dict(count=0, pos=0, text=""), notify=hereChanged)
+    def _spot_marks(self):
+        """for the timeline: at most one mark per 400th of the video"""
+        n = max(1, self.info["frames"]) if self.info else 1; out, was = [], -1
+        for s in self.spots:
+            if (k := s["lo"] * 400 // n) != was: out.append(dict(lo=s["lo"])); was = k
+        return out
+
+    spotList = Property("QVariantList", _spot_marks, notify=spotsChanged)
+
+    @Slot(int)
+    def nextSpot(self, step):
+        f = self.player.target; L = [s["lo"] for s in self.spots if (s["lo"] > f if step > 0 else s["lo"] < f)]
+        if self.spots: self.player.goto((L[0] if step > 0 else L[-1]) if L else self.spots[0 if step > 0 else -1]["lo"])
+
+    @Slot()
+    def markSpot(self):
+        """remember the frame on screen for later; again at the same place: forget it"""
+        f, L = self.player.target, self.project.setdefault("to_fix", []); near = [x for x in L if abs(x - f) < float(self.info["fps"])]
+        self.project["to_fix"] = sorted([x for x in L if x not in near] + ([] if near else [f])); self.save(); self._find_spots(); self.spotsChanged.emit()
+
+    marked = Property(bool, lambda s: bool(s.info) and any(abs(x - s.player.target) < float(s.info["fps"]) for x in s.project.get("to_fix", [])), notify=hereChanged)
+
+    # ---- thumbnails: a few small pictures, kept on disk
+    thumbCount = Property(int, lambda s: s.THUMBS, constant=True)
+    thumbList = Property("QVariantList", lambda s: [s.thumbs.get(i, "") for i in range(s.THUMBS)], notify=thumbsChanged)
+
+    def _make_thumbs(self):
+        n, d, clip, total, serial = self.THUMBS, self.dir / "thumbs", self.clip, self.info["frames"], self.serial; ar = self.info["w"] / self.info["h"]
+
+        def run():
+            import av
+            from PySide6.QtGui import QImage
+            c = None
+            try:
+                d.mkdir(exist_ok=True)
+                for i in range(n):
+                    f = d / f"{i}.jpg"
+                    if not f.exists():
+                        c = c or av.open(clip.path); v = c.streams.video[0]
+                        c.seek(clip.index.pts_of(int(total * (i + .5) / n)), stream=v, backward=True); g = next(c.decode(v))
+                        h = 108; w = round(h * ar / 4) * 4; a = g.reformat(width=w, height=h, format="rgb24").to_ndarray().tobytes()
+                        QImage(a, w, h, w * 3, QImage.Format.Format_RGB888).save(str(f), "JPG", 88)
+                    if self.serial != serial: return
+                    self.thumbReady.emit(serial, i)
+            except Exception as e: print("thumbnails:", repr(e), file=sys.stderr)
+            finally:
+                if c: c.close()
+        threading.Thread(target=run, daemon=True).start()
+
+    def _thumb(self, serial, i):
+        if serial == self.serial: self.thumbs[i] = QUrl.fromLocalFile(str(self.dir / "thumbs" / f"{i}.jpg")).toString(); self.thumbsChanged.emit()
+
+    # ============================================================ notices: short sentences above the video
+    noticeList = Property("QVariantList", lambda s: [dict(key=k, text=t) for k, t in s.notices.items()], notify=noticesChanged)
+
+    def notice(self, key, text):
+        self.notices[key] = text; self.noticesChanged.emit()
+
+    @Slot(str)
+    def dismiss(self, key):
+        if self.notices.pop(key, None): self.noticesChanged.emit()
+
+    # ============================================================ settings
+    def _tape(self): return self.mode != "off" or (self.kind.get("share") or 0) > .2          # then the setting is worth seeing
+    basicKeys = Property("QStringList", lambda s: ["ai_size", "output"] + ["deinterlace"] * s._tape() + ["small_faces", "detail", "grain", "steady"], notify=keysChanged)
+    advancedKeys = Property("QStringList", lambda s: ["format", "crf", "tilted", "face_limit", "match", "deblock"] + ["deinterlace"] * (not s._tape()), notify=keysChanged)
+
+    def source(self): return (self.info["w"], self.info["h"]) if self.info else None
+
+    def learned(self): return self.learned_all.get(self.gpu["name"], [])
+
+    def sizes(self):
+        return S.size_options(self.info["w"], self.info["h"], self.limit(), self.learned()) if self.info else []
+
+    # ---- the memory limit: belongs to the card, not to one video
+    def limit(self):
+        lo, hi = S.limit_range(self.gpu["total"]); v = self.prefs.get("limit_gb", {}).get(self.gpu["name"])
+        return min(hi, max(lo, v if v is not None else S.default_limit(self.gpu["name"], self.gpu["total"])))
+
+    @Slot(float)
+    def setLimit(self, gb):
+        if self.render.busy(): return
+        lo, hi = S.limit_range(self.gpu["total"]); gb = min(hi, max(lo, round(gb, 1))); own = self.prefs.setdefault("limit_gb", {}); d = S.default_limit(self.gpu["name"], self.gpu["total"])
+        if abs(gb - d) < 0.15: gb = d                              # snaps to the suggested one
+        if gb == self.limit(): return
+        if gb == d: own.pop(self.gpu["name"], None)
+        else: own[self.gpu["name"]] = gb
+        self._settings_moved()
+
+    def _limit_info(self):
+        if not self.gpu["total"]: return dict(ok=False)
+        lo, hi = S.limit_range(self.gpu["total"]); d, v = S.default_limit(self.gpu["name"], self.gpu["total"]), self.limit(); e = self.value("ai_size") if self.info else None
+        return dict(ok=hi > lo, low=lo, high=hi, start=d, value=v, total=self.gpu["total"], need=S.peak_gb(*e, v, self.learned(), self.source()) if e else 0.0, changed=v != d, over=v > d,
+                    text=f"{v:.1f} GB" + (" (suggested)" if v == d else ""))
+    limitInfo = Property("QVariantMap", _limit_info, notify=settingsChanged)
+
+    def outputs(self):
+        e = self.value("ai_size"); return [list(x) for x in S.output_options(self.info["w"], self.info["h"], e)] if e else []
+
+    def value(self, key):
+        """what is in force: the user's own choice if it is still possible, else the automatic one"""
+        own = self.project.get("settings", {}).get(key)
+        if key == "ai_size":
+            L = [[o["w"], o["h"]] for o in self.sizes() if o["fits"]]; return own if own in L else L[0] if L else None
+        if key == "output": L = self.outputs(); return own if own in L else L[0] if L else None
+        if key == "deinterlace": return self.mode
+        if key == "crf": L, d = CRF[self.value("format")]; return own if own in L else d
+        return AUTO[key] if own is None else own
+
+    def options(self, key):
+        """[(value, text, can be picked)]"""
+        if key == "ai_size":
+            out = []
+            for o in self.sizes():
+                t = f"{o['w']}x{o['h']}"
+                if o["suggested"]: t += " (suggested)"
+                elif not o["fits"]: t += " (over your limit)" if o["peak_gb"] <= S.limit_range(self.gpu["total"])[1] else f" (needs {o['needs']} GB)" if o["needs"] else " (too large)"
+                elif o["low_scale"]: t += " (may look rough)"
+                out.append(([o["w"], o["h"]], t, o["fits"]))
+            return out
+        if key == "output": return [(x, f"{x[0]}x{x[1]}", True) for x in self.outputs()]
+        if key == "deinterlace": f = float(self.info["fps"]) / (2 if self.mode == "double" else 1); return [("double", f"Full motion, {2 * f:.4g} fps", True), ("same", f"Normal, {f:.4g} fps", True), ("off", "Off", True)]
+        if key == "crf": L, d = CRF[self.value("format")]; return [(c, f"{c} (suggested)" if c == d else str(c), True) for c in L]
+        return [(v, t, True) for v, t in CHOICES[key]]
+
+    @Slot(str, result="QVariantMap")
+    def setting(self, key):
+        label, text = HELP[key]
+        if not self.info: return dict(label=label, help=text, text="", changed=False, options=[], index=0)
+        v, L = self.value(key), self.options(key); i = next((i for i, o in enumerate(L) if o[0] == v and o[2]), 0)
+        return dict(label=label, help=text, text=L[i][1] if L and L[i][2] else "Doesn't fit", changed=key in self.project["settings"] or (key == "deinterlace" and self._own_fields()),
+                    options=[dict(text=t, ok=ok) for _, t, ok in L], index=i)
+
+    @Slot(str, int)
+    def choose(self, key, i):
+        v, _, ok = self.options(key)[i]; own = self.project["settings"]
+        if not ok or self.render.locked: return
+        if key == "deinterlace": self._deinterlace(v); return
+        own.pop(key, None)
+        if v != self.value(key): own[key] = v
+        if key == "format": own.pop("crf", None)
+        if key == "ai_size" and own.get("output") not in self.outputs(): own.pop("output", None)
+        self._settings_moved()
+
+    def _auto_fields(self): return "double" if (self.kind.get("share") or 0) > .5 else "off"
+    def _own_fields(self): return self.mode != self._auto_fields()
+
+    def _deinterlace(self, mode):
+        if mode == self.mode: return True
+        if self.job or self.fixer.state or self.fixer.p or self.project.get("review"): self.notice("engine", "Finish or cancel what is going on first."); return False
+        self._fields(deinterlace=None if mode == self._auto_fields() else mode); self._again(); return True
+
+    @Slot()
+    def resetSettings(self):
+        if self.render.locked: return
+        if self._own_fields() and not self._deinterlace(self._auto_fields()): return      # (it said why)
+        self.project["settings"] = {}; self.prefs.get("limit_gb", {}).pop(self.gpu["name"], None); self._settings_moved()
+
+    def _check_size(self):
+        t = S.too_large(*self.source(), self.limit()) if self.info and S.card_status(self.gpu["name"], self.gpu["total"])[0] in ("ok", "untested") else None
+        if t != self.notices.get("size"): self.notice("size", t) if t else self.dismiss("size")
+
+    def _settings_moved(self):
+        self._check_size(); self._find_spots()
+        self.save_timer.start(); self.settingsChanged.emit(); self._pick(None); self.player.refresh()
+
+    # ---- only a part of the video
+    def part(self):
+        """[first, end) of what "Render" makes"""
+        n = self.info["frames"]; r = self.project.get("part")
+        if not r: return 0, n
+        lo = max(0, min(r[0], n - 1)); hi = max(lo + 1, min(r[1], n)); return lo, hi
+
+    @Slot(int)
+    def setPart(self, side):
+        """the part starts (-1) or ends (1) at the frame on screen; 0: the whole video again"""
+        if not self.info or self.render.locked: return
+        n, f = self.info["frames"], self.player.target; lo, hi = self.part(); least = min(n, round(float(self.info["fps"])))
+        if side < 0: lo = min(f, n - least); hi = hi if hi >= lo + least else n
+        elif side > 0: hi = max(f + 1, least); lo = lo if lo <= hi - least else 0
+        if not side or hi - lo >= n: self.project.pop("part", None)
+        else: self.project["part"] = [lo, hi]
+        self.save_timer.start(); self.settingsChanged.emit()
+
+    def part_name(self):
+        lo, hi = self.part(); return "" if hi - lo >= self.info["frames"] else f" {self.timeAt(lo)}-{self.timeAt(hi)}".replace(":", ".")
+
+    def _part_info(self):
+        if not self.info: return dict(on=False, lo=0, hi=1, text="")
+        lo, hi = self.part(); on = hi - lo < self.info["frames"]; return dict(on=on, lo=lo, hi=hi, text=f"{self.timeAt(lo)} to {self.timeAt(hi)}" if on else "")
+
+    partInfo = Property("QVariantMap", _part_info, notify=settingsChanged)
+
+    def _time(self):
+        e = self.value("ai_size") if self.info else None
+        if not e: return ""
+        ms, real = S.ms_per_frame(*e, self.gpu["name"], self.learned())
+        return S.time_text(ms * (self.part()[1] - self.part()[0]) / 1000, real) + ("" if real else " (est.)") 
+
+    def _memory(self):
+        e = self.value("ai_size") if self.info else None
+        return f"{S.peak_gb(*e, self.limit(), self.learned(), self.source()):.1f} of {self.gpu['total']:.0f} GB" if e else ""
+
+    def file_gb(self):
+        """the largest the finished video can get"""
+        w, h = self.value("output"); f = self.value("format"); return (self.part()[1] - self.part()[0]) * w * h * BITS[f] * 2 ** (-(self.value("crf") - (14 if f == "x264" else 16)) / 6) / 8 / 2 ** 30
+
+    def _disk(self):
+        if not self.info or not self.value("output"): return ""
+        n = 2 * self.file_gb(); return f"Up to {n:.0f} GB" if n >= 1.5 else "Up to 1 GB"
+
+    diskText = Property(str, _disk, notify=settingsChanged)
+    renderTime = Property(str, _time, notify=settingsChanged)
+    memoryText = Property(str, _memory, notify=settingsChanged)
+    anyChanged = Property(bool, lambda s: bool(s.project.get("settings") or s.limit() != S.default_limit(s.gpu["name"], s.gpu["total"]) or (s.info and s._own_fields())), notify=settingsChanged)
+    canPreview = Property(bool, lambda s: bool(s.info and s.value("ai_size")), notify=settingsChanged)
+
+    # ============================================================ building the kernels before they are needed
+    def _build_key(self):
+        """[source, AI size, output size] of the open video, else of the last one, else of a usual 640x480 one"""
+        if self.info:
+            e = self.value("ai_size"); return [list(self.source()), e, self.value("output")] if e else None
+        k = self.prefs.get("last_key")
+        if k and S.fits(*k[1], self.limit(), k[0]): return k
+        o = next((o for o in S.size_options(640, 480, self.limit(), self.learned()) if o["fits"]), None)
+        return [[640, 480], [o["w"], o["h"]], list(S.output_options(640, 480, [o["w"], o["h"]])[0])] if o else None
+
+    def _built(self):
+        """the sizes whose kernels are there and up to date"""
+        b = self.prefs.get("built") or {}
+        return b.get("sizes", []) if b.get("state") == self.kernel_state and kernel_files() >= b.get("files", 1) else []
+
+    def _build(self):
+        """on startup and when a video is opened: build what is missing or stale, then give the GPU memory back"""
+        if self.build or self.job or self.render.busy() or not self.gpu["total"]: return
+        if self.kernel_state is None: self.build_timer.start(500); return
+        k = self._build_key()
+        if not k: return
+        if self.info and self.prefs.get("last_key") != k: self.prefs["last_key"] = k; self.save_timer.start()
+        if k in self._built() or str(k) in self.build_skip: return
+        self.gpu = read_gpu(); need = S.peak_gb(*k[1], self.limit(), self.learned(), k[0]); own = self.engine is None
+        if own and need > self.gpu["free"] + 0.8: self.build_timer.start(60000); return          # something else is using the card: not now
+        if own: self._start_engine(low=True)
+        self.unload_timer.stop(); self.build_count = getattr(self, "build_count", 0) + 1; self.build = dict(id=f"build.{self.build_count}", key=k, own=own, part=-1.0)
+        st = {x: AUTO[x] for x in PREVIEW_KEYS}; st.update(steady="on", output=k[2])
+        self.engine.send(cmd="build", id=self.build["id"], source=k[0], sizes=[k[1]], settings=st, memory_gb=S.hard_cap(self.gpu["name"], self.gpu["total"], self.limit()), work=str(DATA / "build"), learned=self.learned())
+        self.buildChanged.emit()
+
+    def _build_event(self, m):
+        e, b = m["event"], self.build
+        if e == "progress":
+            if not self.loaded and m["stage"] != "starting": self.loaded = True; self.engineChanged.emit()
+            if m["stage"] == "optimizing": b["part"] = m["done"] / m["total"]; self.buildChanged.emit()
+        elif e in ("built", "error", "cancelled"):
+            if e == "built":
+                sizes = self._built(); self.prefs["built"] = dict(state=self.kernel_state, files=m["kernels"], sizes=[x for x in sizes if x != b["key"]][-40:] + [b["key"]]); self.save()
+            else: self.build_skip.add(str(b["key"])); self.engine.note("background build:", m)      # a preview tries again and says what is wrong
+            self.build = None; self.buildChanged.emit(); self.unload_timer.start()
+            if self._build_key() in self._built() + [b["key"]] or e != "built": self.unload() if b["own"] else None
+            else: self._build()                                               # another video was opened meanwhile
+
+    buildText = Property(str, lambda s: "" if not s.build else "Optimizing for your hardware in the background..." + (f" {s.build['part']:.0%}" if s.build["part"] >= 0 else ""), notify=buildChanged)
+
+    def _start_engine(self, low=False):
+        self.engine = Process([ROOT / "gui" / "engine.py", DATA], DATA / "engine.log", low=low); self.engine.message.connect(self._engine)
+
+    # ============================================================ previews
+    def _signature(self):
+        return dict(size=self.value("ai_size"), output=self.value("output"), **{k: self.value(k) for k in PREVIEW_KEYS})
+
+    def _covering(self, f):
+        new = self.project.get("review")                                    # only the new and the earlier video then
+        return [p for p in ([] if new else self.project.get("previews", []) + self.render.older) + self.render.parts if p["lo"] <= f < p["hi"]]
+
+    def _shown(self, f):
+        """the preview for frame f: the one picked with the flip buttons, else the newest with today's settings, else the newest"""
+        L = self._covering(f)
+        if not L: return None
+        sig = self._signature(); names = {p["file"]: p for p in L}
+        return names.get(self.project.get("picked")) or next((p for p in reversed(L) if p.get("fix") and any(x["id"] == p["fix"] and not x["undo"] for x in self.fixer.fixes)), None) or next((p for p in reversed(L) if p["asked"] == sig), L[-1])
+
+    def _preview_clip(self, f):
+        p = self._shown(f)
+        if p is None: return None
+        c = self.clips.get(p["file"])
+        if c is None:
+            try: i = media.probe(self.dir / p["file"])
+            except Exception: return None
+            c = self.clips[p["file"]] = media.Clip(self.dir / p["file"], media.Index(i["t0"], i["tb"], media.Fraction(*p["fps"]), p["hi"] - p["first"]), p["first"])
+        return c, p["lo"], p["hi"] - 1
+
+    def _parts_moved(self):
+        if self.info: self._find_spots(); self._flip_was = self._flip(); self.previewsChanged.emit(); self.player.refresh()
+
+    def _pick(self, name):
+        self.project["picked"] = name; self.save_timer.start(); self._flip_was = self._flip(); self.previewsChanged.emit()
+
+    def _flip(self):
+        p = self._shown(self.player.target) if self.info else None
+        if p is None: return dict(count=0, pos=0, text="")
+        L = self._covering(self.player.target); return dict(count=len(L), pos=L.index(p) + 1, text=p["label"])
+
+    def _marks(self):
+        out = []
+        for p in sorted(self.project.get("previews", []) + self.render.older + self.render.parts, key=lambda p: p["lo"]):
+            if out and p["lo"] <= out[-1]["hi"]: out[-1]["hi"] = max(out[-1]["hi"], p["hi"])
+            else: out.append(dict(lo=p["lo"], hi=p["hi"]))
+        return out
+
+    flipInfo = Property("QVariantMap", _flip, notify=previewsChanged)
+    marks = Property("QVariantList", _marks, notify=previewsChanged)
+
+    @Slot(int)
+    def flip(self, step):
+        L, s = self._covering(self.player.target), self._flip()
+        if len(L) < 2: return
+        self._pick(L[(s["pos"] - 1 + step) % len(L)]["file"])
+        if self.player.playing: self.player._restart(self.player.target)
+        else: self.player.refresh()
+
+    def _label(self, size):
+        """what tells this preview from the others: its AI size and the settings that differ from automatic"""
+        own = [f"{HELP[k][0]}: {next(n for x, n in CHOICES[k] if x == self.value(k))}" for k in PREVIEW_KEYS if self.value(k) != AUTO[k]]
+        return ", ".join(["%dx%d" % tuple(size)] + own)
+
+    @Slot(int)
+    def preview(self, seconds):
+        """0 = the frame under the playhead"""
+        if self.job or self.render.busy() or self.fixer.p or self.fixer.state or not self.canPreview: return
+        if self.index.pts is None: self.notice("engine", "Still reading the file. Try again in a moment."); return
+        self._preview(self.player.target, 1 if seconds == 0 else round(seconds * float(self.info["fps"])))
+
+    def _preview(self, start, n, then=None):
+        """frames [start, start + n); then(ok): called when it is finished, was cancelled or failed"""
+        sizes = [tuple(self.value("ai_size"))]
+        while len(sizes) < 4 and (s := S.step_down(*sizes[-1], self.info["w"], self.info["h"])): sizes.append(s)
+        k = self.project["count"] = self.project.get("count", 0) + 1
+        name = f"preview_{k:04d}.mp4"; st = self._signature()
+        self._begin_job(sizes[0], then, file=name, label=self._label(sizes[0]), asked=dict(st)); st.pop("size")
+        self.engine.send(cmd="preview", id=self.job["id"], file=self.src, index=str(self.dir / "index.npy"), cuts=self.cuts, start=start, frames=n,
+                         memory_gb=S.hard_cap(self.gpu["name"], self.gpu["total"], self.limit()),
+                         sizes=sizes, settings=st, work=str(self.dir / "work"), out=str(self.dir / name), learned=self.learned())
+
+    def _engine_job(self, m, size, then):
+        """another command for the engine; then(ok, its last message)"""
+        self._begin_job(tuple(size), then); self.engine.send(id=self.job["id"], learned=self.learned(), memory_gb=S.hard_cap(self.gpu["name"], self.gpu["total"], self.limit()), **m)
+
+    def _begin_job(self, size, then, **kw):
+        """the job on screen, and an engine that is ready for it"""
+        self.dismiss("engine"); self.player.pause(); self.unload_timer.stop(); self.jobs = getattr(self, "jobs", 0) + 1
+        self.job = dict(kw, id=f"{self.serial}.{self.jobs}", stage="starting", done=0, total=0, serial=self.serial, opt=False, cold=self.engine is None or self.build is not None, build=None, src=self.source(), then=then)
+        swapped = False
+        if self.build:                                                # the preview goes first; kernels that are done stay done
+            b, self.build = self.build, None; self.buildChanged.emit(); self.build_timer.stop()
+            if tuple(b["key"][1]) == size: self.job["build"] = b["id"]; self.engine.send(cmd="cancel", id=b["id"])
+            else: self.engine.close(now=True); self.engine, self.loaded, swapped = None, False, True
+        if self.engine is None:
+            g = read_gpu(); need = S.peak_gb(*size, self.limit(), self.learned(), self.source())
+            if need > g["free"] + 0.8 and not swapped:       # (Windows can move the desktop's own memory aside, not a game's)
+                self.notice("engine", f"Other programs are using {g['total'] - g['free']:.1f} GB of GPU memory. Close some if this preview is slow.")
+            self._start_engine()
+        self.jobChanged.emit(); self.engineChanged.emit()
+
+    @Slot()
+    def cancel(self):
+        if self.job and self.engine: self.job["stage"] = "cancelling"; self.engine.send(cmd="cancel", id=self.job["id"]); self.jobChanged.emit()
+
+    STAGES = dict(starting="Loading model...", looking="Finding the start of this shot...", faces="Looking for faces...", upscaling="Upscaling...",
+                  optimizing="Optimizing for your hardware...", versions="Making the versions...", upright="Fixing faces...", cancelling="Canceling...")
+
+    def _job(self):
+        j = self.job
+        if not j: return dict(busy=False, text="", small="", part=-1.0)
+        opt = j["opt"] and j["stage"] in ("starting", "upscaling")
+        part = j["opt_part"] if opt else j["done"] / j["total"] if j["stage"] in ("upscaling", "versions") and j["total"] else -1.0
+        return dict(busy=True, text=self.STAGES["optimizing" if opt else j["stage"]], small="Once per video size" if opt else "", part=float(part))
+
+    jobInfo = Property("QVariantMap", _job, notify=jobChanged)
+    engineLoaded = Property(bool, lambda s: s.loaded and s.engine is not None, notify=engineChanged)
+
+    def _engine(self, p, m):
+        if p is not self.engine: return
+        e, j = m["event"], self.job
+        if e == "ended":
+            self.engine, self.loaded = None, False
+            if self.build: self.build_skip.add(str(self.build["key"])); self.build = None; self.buildChanged.emit()
+            if j: self.notice("engine", f"The model stopped unexpectedly. Try again; details are in {DATA / 'engine.log'}."); self._end_job()
+            self.engineChanged.emit(); return
+        if self.build and m.get("id") == self.build["id"]: self._build_event(m); return
+        if j and j["build"] and m.get("id") == j["build"]:            # the build this preview waits for
+            if e == "progress" and m["stage"] == "optimizing": m["id"] = j["id"]
+            else: return
+        if j is None or m.get("id") != j["id"]: return
+        if e == "progress":
+            if m["stage"] == "optimizing": j.update(opt=True, opt_part=m["done"] / m["total"], opt_t=time.time())
+            elif j["stage"] != "cancelling":
+                if j["opt"] and m["done"] > 24 and time.time() - j["opt_t"] > 3: j["opt"] = False
+                j.update(stage=m["stage"], done=m["done"], total=m["total"])
+                if m["stage"] != "starting" and not self.loaded: self.loaded = True; self.engineChanged.emit()
+            self.jobChanged.emit()
+        elif e == "note":
+            if m["kind"] == "stepped_down": self.notice("engine", "{}x{} is over the memory limit; previewed at {}x{}.".format(*m["size"], *m["next"]))
+            elif m["kind"] == "no_span": self.notice("engine", "SPAN model missing: small faces are only enlarged.")
+        elif e == "preview_done":
+            self._learn(m)
+            if j["serial"] == self.serial:
+                label = ", ".join(["%dx%d" % tuple(m["size"])] + j["label"].split(", ")[1:])
+                self.project["previews"].append(dict(file=j["file"], first=m["first"], lo=m["lo"], hi=m["hi"], fps=m["fps"], size=m["size"], asked=j["asked"], label=label,
+                                                     peak_gb=m["peak_gb"], made=int(time.time())))
+                self._pick(j["file"]); self.save()
+                if not m["certain"]: self.notice("engine", "Long shot: the full render may differ slightly here.")
+            self._end_job(True); self.settingsChanged.emit(); self.player.refresh()
+        elif e == "fix_done": self._end_job(True, m)
+        elif e in ("error", "cancelled"):
+            if e == "error": self.notice("engine", m["text"] if m["kind"] == "problem" else f"That failed. Details are in {DATA / 'engine.log'}.")
+            self._end_job()
+
+    def _end_job(self, ok=False, *a):
+        j, self.job = self.job, None; self.unload_timer.start(); self.jobChanged.emit()
+        if j["then"] and j["serial"] == self.serial: j["then"](ok, *a)
+
+    def _learn(self, m):
+        """peak memory and speed of everything that ran, per card, kept on this PC only"""
+        j_src = self.job["src"]; L = self.learned_all.setdefault(m["gpu"], []); r = dict(w=m["size"][0], h=m["size"][1], src=j_src, peak_gb=m["peak_gb"], resident=m["resident"], full=False, frames=m["rendered"])
+        if not m["optimized"] and not self.job["cold"] and m["rendered"] >= 60:        # (the first run after loading is slower)
+            r["ms_per_frame"] = m["ms_per_frame"]
+        L.append(r); del L[:-200]; self.keep_learned()
+
+    def keep_learned(self): write_json(DATA / "measurements.json", self.learned_all)
+
+    @Slot()
+    def unload(self):
+        """end the engine process: all its memory is free again"""
+        self.unload_timer.stop()
+        if self.build: self.build_skip.add(str(self.build["key"])); self.build = None; self.buildChanged.emit()     # stopped by hand: not again today
+        if self.engine: p, self.engine, self.loaded = self.engine, None, False; self.unloaded = time.time(); p.send(cmd="quit"); p.close(); self.old_engine = p; self.engineChanged.emit()
+        if self.job: self._end_job()
