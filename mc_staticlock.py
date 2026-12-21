@@ -389,8 +389,12 @@ class MCCore:
         R, sl = self.R, (lambda j: j % self.R2)
         idx = lambda l: torch.tensor(l, dtype=torch.long, device=dev)
         kp = [k for k in range(t + 1, t + R + 1) if k <= last]; km = [k for k in range(t - 1, t - R - 1, -1) if k >= 0]
-        ix = (idx([sl(t)]), idx([sl(k - 1) for k in kp]), idx([sl(k) for k in kp]),
-              idx([sl(k + 1) for k in km]), idx([sl(k) for k in km]), idx([sl(k) for k in kp + km]))
+        key, ix = (sl(t), len(kp), len(km)), None           # the same few index sets come back: made once, not uploaded every frame
+        if not hasattr(self, "_ix"): self._ix = {}
+        ix = self._ix.get(key)
+        if ix is None:
+            ix = self._ix[key] = (idx([sl(t)]), idx([sl(k - 1) for k in kp]), idx([sl(k) for k in kp]),
+                                  idx([sl(k + 1) for k in km]), idx([sl(k) for k in km]), idx([sl(k) for k in kp + km]))
         if len(kp) == len(km) == R and not self.want_mask:
             y, m = self.full(*ix), None
         else:
