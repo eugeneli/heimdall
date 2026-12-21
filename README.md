@@ -2,21 +2,34 @@
 
 Heimdall is a local AI video upscaler built for low-res footage.
 
-Built for old, low-res footage — DVD rips, TV captures, early web video, home videos — taking 480p or 576p up to ~1080p+ with real texture via a video diffusion model instead of the smeared look you get from basic sharpening. Everything runs locally on your GPU. NVIDIA 50-series for now due to NVFP4 optimizations.
+It brings 480p/576p up to ~1080p+ on your GPU using [ReCaVSR](https://github.com/kopperx/ReCaVSR) with a desktop app built around keeping faces, detail, and motion accurate
 
-The upscaling itself is handled by [ReCaVSR](https://github.com/kopperx/ReCaVSR). It does reasonably well on hair, fabric, skin, and backgrounds, but like most diffusion models it struggles with small faces. Below a certain size, it starts hallucinating facial features that morph from frame to frame leading to what I call "freaky faces." Most of Heimdall exists as a "harness" to keep that under control.
+ReCaVSR is great at hair, fabric, skin, and backgrounds, but like most video diffusion models it hallucinates on small, obscured, or sideways faces — morphing them from frame to frame ("freaky faces"). Most of Heimdall is built around fixing that.
 
-The 10-second clips below show the original on the left and the upscaled output on the right.
+## What Heimdall adds on top of ReCaVSR
 
-Sitcom from DVD, 704x528 -> 1440x1080 (model at 1408x1056):
+- **Tilted-face uprighting:** ReCaVSR was mostly trained on upright faces, so tilted heads can come out distorted. Heimdall detects tilted faces (≥ 35°), crops and rotates them upright for ReCaVSR, then blends them back in.
+- **Pose-detector backup for hidden faces:** Windows' built-in face detector misses heads that are turned away, partly obscured, or under hair. A pose model (Keypoint R-CNN) predicts them from body keypoints instead.
+- **Small-face routing:** Faces too small for diffusion are sent to a gentler upscaler (SPAN) that sharpens without inventing features, with smooth blending across the cutoff size.
+- **No hallucination buildup:** Restarts ReCaVSR at scene cuts and every 245 frames with a short crossfade so textures don't drift across a shot.
+- **Original detail & grain:** Blends real thin detail (text, logos, wires) back in where the model redrew it, and matches the source's grain so the output doesn't look waxy.
+- **Motion-aware steadying:** Stabilizes fine detail along camera motion to cut down shimmer on pans and handheld shots.
+- **Region fix tool:** Flags risky spots on the timeline for manual review. Draw a tracking box, upscale using different methods, compare alternate versions side by side, and patch only the affected areas into the finished video.
+- **Real-world video handling:** Deinterlaces on the fly, fills dropped/damaged frames to keep audio in sync, and supports pausing/resuming long renders across restarts.
+
+## Samples
+
+10-second clips — original on the left, upscaled on the right.
+
+**Sitcom from DVD** — 704×528 → 1440×1080 (model at 1408×1056):
 
 https://github.com/user-attachments/assets/5804563c-8b70-4dd5-aad2-c651057999bf
 
-Music video, 1280x720 -> 2560x1440. Here, the model works at the full 2560x1440, larger than the app suggests for this source. It runs slower but still yields good results:
+**Music video** — 1280x720 -> 2560x1440, with the model at the full 2560x1440 and **Keep original detail** turned off. The clip is cropped in to follow one singer:
 
-https://github.com/user-attachments/assets/f2f442ba-b303-43b5-afab-9afd1bcce378
+https://github.com/user-attachments/assets/4d4e4df5-8482-4b8c-834f-a28ffcaadf5f
 
-Animation, 1024x576 -> 2048x1152, with the model at full 2048x1152 and **Keep original detail** turned off. Clean line art doesn't have much fine texture to preserve, so letting the model sharpen freely works better here:
+**Animation** — 1024×576 → 2048×1152 (model at full 2048×1152, **Keep original detail** off so clean line art sharpens freely):
 
 https://github.com/user-attachments/assets/3286b874-ec0e-4804-bd63-94baab2615a1
 
@@ -24,8 +37,12 @@ https://github.com/user-attachments/assets/3286b874-ec0e-4804-bd63-94baab2615a1
 
 <img width="1480" height="900" alt="1_main" src="https://github.com/user-attachments/assets/7d4b9ceb-be6c-43ff-bc9b-d6ddf0b3e713" />
 <img width="1480" height="900" alt="2_settings" src="https://github.com/user-attachments/assets/3e1f8ef6-568c-4304-a0b9-f7bdd12c7c5f" />
-<img width="1480" height="900" alt="3_fix" src="https://github.com/user-attachments/assets/6c70f453-569b-492c-a410-b36a243d3029" />
+<img width="1480" height="900" alt="3_fix" src="https://github.com/user-attachments/assets/f0ea5c0a-881f-41a4-9790-dc0f355b89b0" />
 <img width="1480" height="900" alt="4_render" src="https://github.com/user-attachments/assets/fdf10f2a-8b56-4807-9f3b-7de4a3a50d37" />
+
+## Usage
+
+Open a video to compare original vs. upscaled side by side. Preview a single frame or 5 seconds anywhere on the timeline, tweak settings if needed, then render the whole video or a range (with live preview and pause/resume). Audio is kept in sync (AAC/MP3 copied as-is, other formats converted) and frame counts are verified against the source.
 
 ## Settings
 
@@ -50,44 +67,23 @@ Under **Advanced**, you can change the output codec, quality, upright face rotat
 
 You can also adjust the **VRAM limit** in Settings. It defaults to a safe cap for your GPU, which you can lower if you need headroom for other apps or raise to give Heimdall more memory.
 
-
-## How it works
-
-Open a video and you get a side-by-side view of the original and the upscaled output. Before starting a render, you can preview a single frame or a 5-second clip anywhere on the timeline, tweak settings, and compare results of different upscalers. Once it looks right, you can render the full video or just a range. Renders can be paused and resumed across restarts, and you can watch the output live as it processes.
-
-The upscale pipeline does the following:
-
-- **Pre-pass:** Scans for scene cuts and faces.
-- **Face handling:** Faces too small for ReCaVSR are routed to a gentler upscaler (SPAN) that sharpens without hallucinating. Mid-sized faces are blended. Tilted faces are rotated upright for ReCaVSR and rotated back afterward, since it handles upright faces much better. Faces are found with Windows' built-in face detector. When it misses a head (turned away, partly hidden, or at an odd angle), a pose model (Keypoint R-CNN) finds it from the body's keypoints instead.
-- **Post-processing:** Matches brightness and color back to the source, restores source detail where the model over-rewrote it, and re-applies the original grain.
-- **Temporal stability:** Stabilizes fine detail along camera motion to cut down on hallucinated shimmer.
-- **Muxing:** Stream-copies the original audio untouched and verifies the output frame count against the source.
-
-Auto-detecting whether a generated face looks freaky isn't reliable, so Heimdall flags likely problem spots on the timeline instead. If something looks weird, draw a box around it, compare a few alternate renders of that region, and pick the best one. It patches directly into the finished video without a full re-render, and changes are undoable.
-
-Interlaced sources (common on DVDs and TV captures) are deinterlaced on input, and dropped or damaged frames are filled in.
-
 ## Requirements
 
-- **Windows 11** (uses the built-in Windows face detector, with a pose model as backup for heads it misses).
-- **NVIDIA RTX 50-series GPU** with a recent driver. Older generations aren't currently supported because part of the model relies on 50-series-only precision formats (NVFP4). Developed and tested on an RTX 5070 (12 GB); other 50-series cards should work but haven't been tested. Minimum 8 GB VRAM—if a render needs more than you have, it offloads to system RAM (same quality but slower).
-- **System RAM:** Up to ~6 GB free on top of your normal usage when offloading.
-- **Disk space:** Enough for the final video plus temporary render files. Heimdall estimates this upfront and won't start if you're short.
-- **Model files** (downloaded automatically on first launch, or manually if running from source).
+- **Windows 11**
+- **NVIDIA RTX 50-series GPU** (recent driver, ≥ 8 GB VRAM) — relies on 50-series NVFP4 precision. Developed and tested on an RTX 5070 (12 GB); smaller cards automatically offload parts of the model to system RAM (same output, slower, up to ~6 GB extra RAM).
+- **Disk space:** Final output size plus temporary render segments (checked before starting).
 
-On an RTX 5070, standard-definition footage runs at roughly 15–25 seconds per 300 frames, so a 2-hour movie takes around 2–4 hours. Your first preview on a new machine takes an extra minute or so while GPU kernels compile. Heimdall starts compiling them in the background on launch, so you usually won't hit the wait.
+On an RTX 5070, SD video renders at roughly **15–25 s per 300 frames** (about 2–4 hours for a 2-hour movie). Kernels compile in the background on launch, so your first preview usually won't wait the extra minute.
 
 ## Installing
 
-Grab the zip from the [latest release](../../releases/latest), extract it somewhere writable, and run `Heimdall.exe`. On first launch, it downloads about 9 GB of dependencies (Python packages and model weights) from their original sources and verifies checksums. Downloads resume if interrupted.
+Download the zip from the [latest release](../../releases/latest), extract it somewhere writable (e.g. `C:\Heimdall`), and run `Heimdall.exe`. First launch downloads ~9 GB of Python packages and checksum-verified model weights (resumable if interrupted).
 
-Everything lives inside that folder: models, settings, projects, and compiled kernels. To uninstall, just delete the folder. Finished videos go wherever you choose to save them.
-
-If the install path contains non-ASCII characters, Windows needs 8.3 short paths enabled (true on most systems). If setup complains about the path, move the folder somewhere simple like `C:\Heimdall`.
+To uninstall, delete the folder. If your install path contains non-ASCII characters and setup fails, move it to a simple ASCII path.
 
 ### From source
 
-Requires Python 3.13, PyTorch with CUDA, the packages in `requirements.txt`, and PySide6. Download the model files into the following folders:
+Requires Python 3.13, PyTorch with CUDA, `requirements.txt`, and PySide6. Place the weights here:
 
 | File | Put it in | Source |
 |---|---|---|
@@ -96,8 +92,8 @@ Requires Python 3.13, PyTorch with CUDA, the packages in `requirements.txt`, and
 | `2xNomosUni_span_multijpg.safetensors` | `models/` | [Phhofm/models](https://github.com/Phhofm/models/releases/tag/2xNomosUni_span_multijpg) |
 | `keypointrcnn_resnet50_fpn_coco-fc266e95.pth` | `%USERPROFILE%\.cache\torch\hub\checkpoints\` | [download.pytorch.org](https://download.pytorch.org/models/keypointrcnn_resnet50_fpn_coco-fc266e95.pth) |
 
-Then launch the GUI with `python -I -X utf8 upscaler_gui.py`, optionally followed by a video path.
+Run with `python -I -X utf8 upscaler_gui.py [video]`.
 
 ## Licenses
 
-The model code in `standalone/recavsr/` is Apache-2.0 (see [NOTICE](standalone/recavsr/NOTICE)). The model weights have their own licenses—check them before redistributing.
+Model code in `standalone/recavsr/` is Apache-2.0 (see [NOTICE](standalone/recavsr/NOTICE)). Model weights have their own licenses — check them before redistributing.
