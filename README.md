@@ -1,4 +1,4 @@
-# Heimdall
+# <img src="gui/icons/heimdall.png" width="40" alt=""> Heimdall
 
 Local AI video upscaler built for old, low-res footage — DVD rips, TV captures, early web video, home videos — taking 480p or 576p up to ~1080p+ with real texture via a video diffusion model instead of the smeared look you get from basic sharpening. Everything runs locally on your GPU. NVIDIA 5000 series for now due to NVFP4 optimizations.
 
@@ -8,17 +8,22 @@ The 10-second clips below show the original (just scaled up to match) on the lef
 
 Sitcom from DVD, 704x528 -> 1440x1080 (model at 1408x1056):
 
-<!-- drop 1_sitcom.mp4 here in GitHub's editor -->
+https://github.com/user-attachments/assets/5804563c-8b70-4dd5-aad2-c651057999bf
 
 Music video, 1280x720 -> 2560x1440. Here, the model works at the full 2560x1440, larger than the app suggests for this source. Part of it waits in main memory, which costs little; the extra pixels make this one render at a bit over half the sitcom's speed:
 
-<!-- drop 2_music_video.mp4 here in GitHub's editor -->
+https://github.com/user-attachments/assets/f2f442ba-b303-43b5-afab-9afd1bcce378
 
 Animation, 1024x576 -> 2048x1152, with the model at full 2048x1152 and **Keep original detail** turned off. Clean line art doesn't have much fine texture to preserve, so letting the model sharpen freely works better here:
 
-<!-- drop 3_animation.mp4 here in GitHub's editor -->
+https://github.com/user-attachments/assets/3286b874-ec0e-4804-bd63-94baab2615a1
 
 ## Screenshots
+
+<img width="1480" height="900" alt="1_main" src="https://github.com/user-attachments/assets/7d4b9ceb-be6c-43ff-bc9b-d6ddf0b3e713" />
+<img width="1480" height="900" alt="2_settings" src="https://github.com/user-attachments/assets/3e1f8ef6-568c-4304-a0b9-f7bdd12c7c5f" />
+<img width="1480" height="900" alt="3_fix" src="https://github.com/user-attachments/assets/6c70f453-569b-492c-a410-b36a243d3029" />
+<img width="1480" height="900" alt="4_render" src="https://github.com/user-attachments/assets/fdf10f2a-8b56-4807-9f3b-7de4a3a50d37" />
 
 
 ## How it works
