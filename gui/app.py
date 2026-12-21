@@ -830,7 +830,7 @@ class App(QObject):
         if not j: return dict(busy=False, text="", small="", part=-1.0)
         opt = j["opt"] and j["stage"] in ("starting", "upscaling")
         part = j["opt_part"] if opt else j["done"] / j["total"] if j["stage"] in ("upscaling", "versions") and j["total"] else -1.0
-        return dict(busy=True, text=self.STAGES["optimizing" if opt else j["stage"]], small="Once per video size" if opt else "", part=float(part))
+        return dict(busy=True, text=self.STAGES["optimizing" if opt else j["stage"]], small="This only happens once per video size" if opt else "", part=float(part))
 
     jobInfo = Property("QVariantMap", _job, notify=jobChanged)
     engineLoaded = Property(bool, lambda s: s.loaded and s.engine is not None, notify=engineChanged)
