@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# Models (the release folder downloads them here)
+models/
+*.safetensors
+*.ckpt
+*.pth
+*.pt
+*.onnx
+
+# Videos, images & caches
+*.mp4
+*.mkv
+*.mov
+*.avi
+*.png
+!gui/icons/*.png
+*.jpg
+*.webp
+*.npz
+*.log
+full_run/
+scan_cache/
+inductor_cache/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local settings and work files
+.pydeps/
+dev/
+
+# GUI: Qt, and this PC's own paths
+.gui_deps/
+gui_local.json
+start_gui_local.bat
+dist/
