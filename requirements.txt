@@ -3,6 +3,7 @@ torch                   # 2.14.1+cu130
 torchvision             # 0.29.1+cu130
 triton-windows          # 3.9.0.post30
 comfy-kitchen           # 0.2.42 (int8 / NVFP4 kernels; a separate package, not ComfyUI)
+packaging               # 26.3 (comfy-kitchen imports it but does not declare it)
 av                      # 19.0.2
 numpy                   # 2.5.4
 scipy                   # 1.18.1
