@@ -160,9 +160,14 @@ def _gelu_tanh_amax_kernel(X, AMAX, N, BS: tl.constexpr):
     tl.atomic_max(AMAX, tl.max(tl.abs(y.to(tl.float32)), 0))
 
 
+_AMAX = {}                   # one reused float per device: each block reads it before the next block clears it
+
+
 def _gelu_tanh_amax_inplace(x):
     """Mutates contiguous x in-place with gelu_tanh and returns scalar float32 absmax (0.0 max error vs torch)."""
-    amax = torch.zeros(1, device=x.device, dtype=torch.float32)
+    amax = _AMAX.get(x.device)
+    if amax is None: amax = _AMAX[x.device] = torch.zeros(1, device=x.device, dtype=torch.float32)
+    else: amax.zero_()
     n = x.numel()
     _gelu_tanh_amax_kernel[(triton.cdiv(n, 2048),)](x, amax, n, 2048, num_warps=8)
     return amax[0]

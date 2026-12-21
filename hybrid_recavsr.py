@@ -259,7 +259,6 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
                             with pr("resize+tone"):
                                 x = rgb[0, :, c, :eh, :ew].float()
                                 if size != esize: x = rt.FP.lanczos_f32(x[None], mh, mw)[0]   # banded Lanczos: 1.5 -> 0.15 ms/frame, = rt.resize to 4e-7
-                                post.nan += torch.isnan(x).sum()
                                 o = S(g - A); x = fix.tone(x, o)
                                 if keep is not None: x = keep(x, o, rd0.blocks[g - A])
                             with pr("post (staticlock, grain, encode handoff)"): emit(g, x, p)

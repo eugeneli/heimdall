@@ -9,7 +9,7 @@ VERSION = 1                            # part of the resume key
 class Grain:
     def __init__(self, torch, F, blur, src_hw, out_hw, lw):
         self.torch, self.F, self.blur, self.hw, self.ohw = torch, F, blur, tuple(src_hw), tuple(out_hw)
-        self.lw = lw.view(1, 3, 1, 1) * 255; self.amp = None; self.n = 0; self.added = 0.
+        self.lw = lw.view(1, 3, 1, 1) * 255; self.amp = None; self.n = 0; self._added = 0.
         self.gen = torch.Generator(device=lw.device).manual_seed(SEED)
         self.unit = float(self.noise_of(128 + self._down(self._field(1.))))        # what the measure says of grain 1
 
@@ -26,6 +26,10 @@ class Grain:
         n = F.avg_pool2d((y - self.blur(y, 1.0)).abs(), 8).flatten(); m = F.avg_pool2d(y, 8).flatten(); ok = (m > 24) & (m < 235)
         return torch.nan_to_num(torch.nanquantile(torch.where(ok, n, torch.full_like(n, float("nan"))), .2), nan=0.)
 
+    @property
+    def added(self):
+        return float(self._added)
+
     def __call__(self, lr, plane, H, hi):
         """lr: the source frame (h,w,3) uint8 on the GPU; plane: the frame's (1.5H, W) I420 plane (10-bit codes up to hi), changed in place"""
         torch = self.torch; Y = plane[:H]
@@ -34,7 +38,8 @@ class Grain:
             o = self._down((Y.float()[None, None] - 64) * (255 / 876))
             miss = (self.noise_of(s).square() - self.noise_of(o).square()).clamp(min=0).sqrt() / self.unit
             self.amp = miss if self.amp is None else torch.lerp(self.amp, miss, FOLLOW)
-        self.n += 1; self.added += float(self.amp) if self.n % 50 == 1 else 0.
+        self.n += 1
+        if self.n % 50 == 1: self._added = self._added + self.amp           # stays on the GPU: no wait
         y = Y.float(); v = ((y - 64) / 876).clamp(0, 1)
         g = self._field(1.)[0, 0] * self.amp * (876 / 255) * (v * 20).clamp(max=1) * ((1 - v) * 20).clamp(max=1)      # none in black or white
         Y.copy_((y + g).round_().clamp_(0, hi).to(Y.dtype))
