@@ -16,7 +16,7 @@ LEAST = 12                                          # frames
 
 class Loop(QObject):
     """plays the clips of a comparison in sync, over and over"""
-    changed = Signal()
+    changed = Signal(); moved = Signal()
 
     def __init__(self):
         super().__init__(); self.sides, self.clips, self.n, self.fps, self.f, self.on, self.t0, self.begun = [], [], 0, 25.0, 0, False, 0.0, False
@@ -53,7 +53,7 @@ class Loop(QObject):
         P = [s.get(f) for s in self.sides]
         if any(p is None or s.pane is None for p, s in zip(P, self.sides)): return False
         for p, s in zip(P, self.sides): s.pane.show(p)
-        return True
+        self.f = f; self.moved.emit(); return True
 
     def _ready(self):
         if not self.on or not self.begun: self.timer.start(1)
@@ -74,7 +74,16 @@ class Loop(QObject):
     def toggle(self):
         self.on = not self.on; self._from(self.f); self.changed.emit()
 
+    @Slot(int)
+    def step(self, d):
+        """one frame on or back, on all of them; stops the playback. Goes round at the ends like the playback does"""
+        if not self.sides or self.n < 1: return
+        was = self.on; self.on = False; self._from((self.f + d) % self.n); self.moved.emit()
+        if was: self.changed.emit()
+
     playing = Property(bool, lambda s: s.on, notify=changed)
+    frame = Property(int, lambda s: s.f, notify=moved)
+    count = Property(int, lambda s: s.n, notify=moved)
 
 
 class Fixer(QObject):

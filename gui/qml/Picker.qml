@@ -13,6 +13,7 @@ Rectangle {
         e.accepted = true
         if (e.key === Qt.Key_Escape) Fixer.cancel()
         else if (e.key === Qt.Key_Space) Loop.toggle()
+        else if (e.key === Qt.Key_Comma || e.key === Qt.Key_Period) Loop.step(e.key === Qt.Key_Comma ? -1 : 1)
         else if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) Fixer.use()
         else if (e.key === Qt.Key_Left || e.key === Qt.Key_Right) Fixer.choose(f.picked + (e.key === Qt.Key_Left ? -1 : 1))
         else if (e.key >= Qt.Key_1 && e.key <= Qt.Key_4) Fixer.choose(e.key - Qt.Key_1)
@@ -51,7 +52,13 @@ Rectangle {
             }
         }
     }
-    Btn { x: 16; anchors.bottom: parent.bottom; anchors.bottomMargin: 18; text: Loop.playing ? "Pause" : "Play"; icon: Loop.playing ? "pause" : "play"; onClicked: Loop.toggle() }
+    Row {
+        spacing: 8; anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 18 }
+        Btn { icon: "left"; hint: "Previous frame (,)"; onClicked: Loop.step(-1) }
+        Btn { width: 84; text: Loop.playing ? "Pause" : "Play"; icon: Loop.playing ? "pause" : "play"; hint: Loop.playing ? "Pause (Space)" : "Play (Space)"; onClicked: Loop.toggle() }
+        Btn { icon: "right"; hint: "Next frame (.)"; onClicked: Loop.step(1) }
+    }
+    Label { x: 16; anchors.bottom: parent.bottom; anchors.bottomMargin: 26; text: Loop.count ? "Frame " + (Loop.frame + 1) + " / " + Loop.count : ""; color: Theme.dim; font.pixelSize: 12 }
     Row {
         spacing: 8; anchors { right: parent.right; rightMargin: 16; bottom: parent.bottom; bottomMargin: 18 }
         Btn { text: "Cancel"; onClicked: Fixer.cancel() }
