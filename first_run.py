@@ -17,7 +17,7 @@ DRIVER_MIN, CC_MIN = 580, 12.0                 # CUDA 13.0 needs driver 580; NVF
 TORCH_INDEX = "https://download.pytorch.org/whl/cu130"
 PACKAGES = [("torch", "2.14.1+cu130"), ("torchvision", "0.29.1+cu130"), ("triton-windows", "3.9.0.post30"), ("comfy-kitchen", "0.2.42"),
             ("av", "19.0.2"), ("numpy", "2.5.4"), ("scipy", "1.18.1"), ("safetensors", "0.8.0"), ("spandrel", "0.4.2"),
-            ("opencv-python-headless", "5.1.0.95"), ("pillow", "13.0.0"), ("PySide6-Essentials", "6.12.1")]
+            ("opencv-python-headless", "5.1.0.95"), ("pillow", "13.0.0"), ("packaging", "26.3"), ("PySide6-Essentials", "6.12.1")]
 PACKAGES_GB = 2.4                              # what pip downloads for them
 
 HF = "https://huggingface.co/{}/resolve/{}/{}"
