@@ -62,6 +62,8 @@ def get_args():
     ap.add_argument("--av1-crf", type=int, default=16, help="SVT-AV1 crf for --codec av1 (16: more texture kept than x265 medium crf 16, ~28%% smaller)")
     ap.add_argument("--resident", type=int, default=30, help="transformer blocks (of 30) that stay on the card; the others wait in normal "
                     "memory until their turn: same picture, about 0.15 GB less per block, up to about 30%% slower. -1: all wait and no CUDA graphs, the least memory, about 50%% slower")
+    ap.add_argument("--skip-frames", action="store_true", help="faster in calm scenes: frames that both neighbours explain are made from those instead of "
+                    "going through the model, never two in a row (hybrid_skip.py). The sharpness can vary; about 0.1-0.5 GB more GPU memory")
     ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--worker", help=argparse.SUPPRESS)
     return ap.parse_args()
 
@@ -173,6 +175,32 @@ def setup_engine(rt, a):
     if a.mc_lock != "off": import mc_staticlock; mc_staticlock.GRAPHS = R.GRAPHS
 
 
+def skip_piece(rt, FC, eng, sk, ahead, esize, pr, finish, count):
+    """--skip-frames: one piece, sk = its hybrid_skip.Skipper. The model sees only the chosen frames; all go to finish(job frame, x) in order.
+    ahead() starts the check of the piece after this one"""
+    k = 0; eh, ew = esize
+    while True:
+        size = 21 if k == 0 else 8
+        with pr("skip: choose"): keys = sk.block(k, size)
+        if not keys: break
+        with pr("lq prep"): lq = FC.prepare_block_gpu(sk.lr(keys), len(keys), size, esize, rt.device)
+        with pr("skip: check"):                                     # what the next block needs, started before this one's model step
+            sk.ahead(sk.keys[-1] + sk.NEXT)
+            if sk.keys[-1] == sk.n - 1: ahead()
+        with pr("dit step"): lat = eng.step(lq)
+        with pr("decoder"): chunks = eng.decode(lat, lq)
+        left = len(keys)
+        while chunks:
+            rgb = chunks.pop(0); take = min(left, rgb.shape[2]); left -= take
+            for c in range(take):
+                with pr("skip: make"): done = sk.finished(k, rgb[0, :, c, :eh, :ew].float())
+                for t, x in done: finish(sk.at + t, x)
+                k += 1
+            del rgb
+        assert left == 0
+    count[0] += k; count[1] += sk.n
+
+
 def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
     """One encoder for the whole segment; pieces are joined on the GPU before the post chain (static lock, realism, grain)."""
     torch = rt.torch; dev = rt.device; n = B - A; t0 = time.perf_counter(); pr = StageProf(torch, os.environ.get("RENDER_PROF") == "1")
@@ -229,10 +257,21 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
             if g >= p[1]: tail[g] = x.half().cpu()
             else: post.push(x.clamp(-1, 1)[None])
 
+        def finish(g, x, p):                     # g: source frame, x: the model's (3,h,w) frame of piece p
+            with pr("resize+tone"):
+                if size != esize: x = rt.FP.lanczos_f32(x[None], mh, mw)[0]   # banded Lanczos: 1.5 -> 0.15 ms/frame, = rt.resize to 4e-7
+                o = S(g - A); x = fix.tone(x, o)
+                if keep is not None: x = keep(x, o, rd0.blocks[g - A])
+            with pr("post (staticlock, grain, encode handoff)"): emit(g, x, p)
+
         eng = None; mh, mw = rt.lanczos(eh, size[0]), rt.lanczos(ew, size[1])
+        def end(i): e = P[i][1]; return e if (e == B or e in cut) else min(e + OV, P[i + 1][1])
+        skipper = {}; through = [0, 0]           # --skip-frames: frames through the model, of all (the overlaps count twice)
+        if a.skip_frames: import hybrid_skip as SK; graphs = SK.prepare(wh[1], wh[0], eh, ew, R.GRAPHS)
+        def check_piece(i):                      # starts checking the first frames of piece i
+            if i < len(P) and P[i][2] == "R" and i not in skipper: skipper[i] = SK.Skipper(store, P[i][0] - A, end(i) - P[i][0], graphs); skipper[i].ahead(SK.AHEAD)
         for i, p in enumerate(P):
-            ts = time.perf_counter(); s, e, kind = p
-            e2 = e if (e == B or e in cut) else min(e + OV, P[i + 1][1]); assert e2 == e or 0 < e2 - e <= OV      # a next piece shorter than OV is crossfaded whole
+            ts = time.perf_counter(); s, e, kind = p; e2 = end(i); assert e2 == e or 0 < e2 - e <= OV      # a next piece shorter than OV is crossfaded whole
             if kind == "T":
                 if eng is not None: eng.release(keep_kv=False)                   # free the KV buffers for SPAN / the external file
                 ext = R.Reader(a.external, s, e2 - s, (ow, oh), torch) if a.external else None; fix.hold = None
@@ -246,7 +285,8 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
                 if keep is not None: keep.reset()
                 if eng is None: eng = FC.Engine(rt.model, H, W, 42, dev)        # built once per segment,
                 else: eng.reset(42)                                              # then reset per piece: same output, no gc (80 ms)
-                for start, valid, block in rt.block_schedule(e2 - s):
+                if a.skip_frames: check_piece(i); skip_piece(rt, FC, eng, skipper.pop(i), lambda: check_piece(i + 1), esize, pr, lambda j, x: finish(A + j, x, p), through)
+                for start, valid, block in () if a.skip_frames else rt.block_schedule(e2 - s):
                     lo = s - A + start
                     with pr("reader wait"): store.pull_to(lo + valid)
                     with pr("lq prep"): lq = FC.prepare_block_gpu(store.lr_range(lo, lo + valid), valid, block, esize, dev)
@@ -255,14 +295,7 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
                     with pr("decoder"): chunks = eng.decode(lat, lq)
                     while chunks:
                         rgb = chunks.pop(0); take = min(left, rgb.shape[2])
-                        for c in range(take):
-                            with pr("resize+tone"):
-                                x = rgb[0, :, c, :eh, :ew].float()
-                                if size != esize: x = rt.FP.lanczos_f32(x[None], mh, mw)[0]   # banded Lanczos: 1.5 -> 0.15 ms/frame, = rt.resize to 4e-7
-                                o = S(g - A); x = fix.tone(x, o)
-                                if keep is not None: x = keep(x, o, rd0.blocks[g - A])
-                            with pr("post (staticlock, grain, encode handoff)"): emit(g, x, p)
-                            g += 1
+                        for c in range(take): finish(g, rgb[0, :, c, :eh, :ew].float(), p); g += 1
                         left -= take; del rgb
                     assert left == 0
                 eng.release()
@@ -275,12 +308,12 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
     os.replace(part, out)
     st = dict(frames=n, src_start=A, sec=sec, kind_frames=frames, wall_gpu_s=time.perf_counter() - t0, encode_drain_s=drain, enc_busy_s=writer.enc_busy,
               s_per_300f_steady=300 * sec["R"] / max(1, frames["R"]), face_frames=mix.n if mix else 0, writer_stall_s=writer.stall, source_mix_max=fix.mixed, grain_added=round(gr.added / max(1, (n + 49) // 50), 3) if a.grain != "off" else None,
-              peak_reserved_gb=torch.cuda.max_memory_reserved(dev) / 2 ** 30,
+              through_model=through if a.skip_frames else None, peak_reserved_gb=torch.cuda.max_memory_reserved(dev) / 2 ** 30,
               alloc_retries=torch.cuda.memory_stats(dev).get("num_alloc_retries", 0) - r0, prof=pr.report(), conv_busy_s=getattr(writer, "conv_busy", None), **ps)
     Path(stats).write_text(json.dumps(st))
     say(f"  done: [{A}, {B}) {n}f in {st['wall_gpu_s']:.0f}s | ReCaVSR {frames['R']}f {st['s_per_300f_steady']:.1f} s/300f | external/source "
         f"{frames['T']}f {300 * sec['T'] / max(1, frames['T']):.1f} s/300f | drain {drain:.0f}s peak {st['peak_reserved_gb']:.2f} GB "
-        f"NaN {st['nan_count']} retries {st['alloc_retries']}")
+        f"NaN {st['nan_count']} retries {st['alloc_retries']}" + (f" | through the model {100 * through[0] / max(1, through[1]):.0f}%" if a.skip_frames else ""))
 
 
 def wait_faces(d, A, B):
@@ -361,6 +394,7 @@ def prepare(a, info, D, scan_dir=None):
     plan = [(p, q, "T" if any(p < y and q > x for x, y in force) else r) for p, q, r in plan]
     segs = RR.plan(A, B, scan["cuts"], a.seg)
     ident = [a.engine_wh, a.out_wh, a.tone_anchor, a.no_deblock, a.nvfp4_ffn, a.mid_win, a.keep_anchor, a.crf, a.preset, a.seg, 2, a.external and U.source_key(a.external), plan] + (["span"] if a.span else []) + ([] if a.no_face_blend else ["faces"]) + ([] if a.no_face_blend or a.no_pose else ["pose"]) + ([] if a.mc_lock == "off" else ["mc", a.mc_lock] + ([a.mc_min_drift] if a.mc_lock == "auto" else [])) + (["av1", a.av1_crf] if a.codec == "av1" else []) + ([] if a.keep_detail == "off" else ["detail", KD.rules(a.keep_detail)]) + ([] if a.grain == "off" else ["grain", GR.VERSION]) + ([] if a.tilted == "off" else ["upright", a.tilted_max, a.tilted_zero]) + ([] if (FX.LO, FX.HI) == (52, 60) else ["limit", FX.LO, FX.HI]) + sorted((k, v) for k, v in os.environ.items() if k in ENV_KEYS)
+    if a.skip_frames: import hybrid_skip; ident += ["skip", hybrid_skip.VERSION]
     work = D / ("hy_" + hashlib.sha1((U.source_key(a.input) + json.dumps(ident)).encode()).hexdigest()[:10])
     return scan, total, A, B, plan, segs, work
 

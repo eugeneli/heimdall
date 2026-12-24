@@ -301,7 +301,7 @@ class Full:
         if len(k) < 300: return
         s, e = k[len(k) // 4], k[-1]; ms = 1000 * (e - s) / (len(k) - 1 - len(k) // 4)
         self.put(measured=dict(run=self.spec["id"], gpu=t.cuda.get_device_name(), size=self.spec["size"], src=self.spec["source"], peak_gb=round(max(t.cuda.max_memory_reserved() / 2 ** 30, self.status.get("stats", {}).get("peak_gb", 0)), 2),
-                               ms_per_frame=round(ms, 1), frames=self.fresh, resident=self.a.resident), now=True)
+                               ms_per_frame=round(ms, 1), frames=self.fresh, resident=self.a.resident, skip=self.a.skip_frames), now=True)
 
     # ---- all of it
     def render(self):
@@ -318,7 +318,7 @@ class Full:
             for s in todo[k:k + 3]:
                 g = self.group_of(s)
                 if not self.posed[g].is_set(): self.pose(g)
-        heads(0); ready.set(); self.put(stage="starting", prep=.5, now=True); E.before = E.kernels(); quiet = threading.Event(); threading.Thread(target=E.watch, args=(quiet,), daemon=True).start()
+        heads(0); ready.set(); self.put(stage="starting", prep=.5, now=True); E.before = E.kernels(); E.skip = a.skip_frames; quiet = threading.Event(); threading.Thread(target=E.watch, args=(quiet,), daemon=True).start()
         E.load(); total = torch.cuda.get_device_properties(0).total_memory / sizing.GB; E.pts = np.load(self.d / "index.npy", mmap_mode="r")
         E.learned = self.spec.get("learned", ()); a.resident = self.spec.get("resident", E.resident(self.spec["size"], (self.info["width"], self.info["height"]), self.spec["memory_gb"]))
         torch.cuda.set_per_process_memory_fraction(min(1.0, max(.05, self.spec["memory_gb"] / total)))

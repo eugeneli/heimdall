@@ -266,7 +266,7 @@ class Fixer(QObject):
     def _send(self, b, remake=None):
         a = self.app; i = a.info; n = a.project["fix_count"] = a.project.get("fix_count", 0) + 1; id = f"fix_{n:04d}"; W, H = self._scale(); r = [i["w"] / W, i["h"] / H] * 2
         P = [[v * k for v, k in zip(p, r)] for p in self.path] if not self.whole_ else [[i["w"] / 2, i["h"] / 2, i["w"], i["h"]]] * (self.hi - self.lo); E = [0] + [c for c in a.cuts or []] + [i["frames"]]
-        s = self._render().get("settings"); st = {k: (s or {}).get(k, a.value(k)) for k in ("small_faces", "detail", "grain", "steady", "tilted", "face_limit", "match", "deblock")}; st["output"] = b["asked"]["output"]
+        s = self._render().get("settings"); st = {k: (s or {}).get(k, a.value(k)) for k in ("small_faces", "detail", "grain", "steady", "tilted", "face_limit", "match", "deblock")}; st["skip"] = s.get("skip", "off") if s else a.value("skip"); st["output"] = b["asked"]["output"]
         self.made = dict(id=id, base=b, lo=self.lo, hi=self.hi, asked=b["asked"], remake=remake); f = Path(b["file"]); f = f if f.is_absolute() else a.dir / f
         a._engine_job(dict(cmd="fix", file=a.src, index=str(a.dir / "index.npy"), total=i["frames"], lo=self.lo, hi=self.hi, path=P, whole=self.whole_, edges=[x for x in E if x in (self.lo, self.hi)], base=dict(file=str(f), first=b["first"]),
                            size=b["size"] if "size" in b else b["asked"]["size"], output=st["output"], settings=st, work=str(a.dir / "work"), out=str(self.folder(id))), b["asked"]["size"], self._ready)

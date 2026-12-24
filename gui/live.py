@@ -5,7 +5,7 @@ at all and how large (toggle off, minimised or hidden: no copies are made). Fram
 """
 import mmap, struct
 
-SLOTS, PIXELS = 12, 1_200_000                     # pictures in the ring, most pixels per picture
+SLOTS, PIXELS = 22, 1_200_000                     # pictures in the ring, most pixels per picture
 HEAD, META = 64, 32                               # bytes: want, width, height, written | per slot: number, frame, width, height
 SLOT = META + PIXELS * 4
 SIZE = HEAD + SLOTS * SLOT                        # (only the part that is really written takes memory)
