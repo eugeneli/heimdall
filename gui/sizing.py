@@ -24,6 +24,7 @@ FULL, LEAN, LEAST = (5.6, 2.0, 1.6), (1.8, 1.6, 1.8), (1.5, 1.8, 0.3)
 REF_SOURCE = (640, 480)
 BLOCKS, PARTLY_GB = 30, 0.7              # blocks of the model; what a mix of both costs on top of the straight line between them
 LOAD_GB = 5.8                            # loading the model takes this much for a moment, whatever the size
+SKIP_GB, SKIP_PER_MP = 0.2, 0.3          # what skipping frames needs on top: at least, and per megapixel of the source
 GB_PER_OUTPUT_MP = 0.4                   # + 0.4 GB per megapixel a 1080 line output has more than 1.2 x the model size
 WINDOWS_SHARE, WINDOWS_MIN, WINDOWS_MAX = 0.104, 1.0, 2.5   # of the card, GB: what Windows and other programs keep (12 GB card: 1.24)
 KEEP_GB = 0.4                            # never offered, however far the slider goes
@@ -54,35 +55,35 @@ def spare(card):
     return SPARE_GB if model_name(card) in TESTED else SPARE_UNTESTED_GB
 
 
-def formula_gb(w, h, src=None, k=FULL):
+def formula_gb(w, h, src=None, k=FULL, skip=False):
     sw, sh = src or REF_SOURCE; big = 1080 * 1080 * w / h / 1e6
     return (k[0] + k[1] * mp(w, h) + k[2] * max(0.0, (sw * sh - REF_SOURCE[0] * REF_SOURCE[1]) / 1e6)
-            + GB_PER_OUTPUT_MP * max(0.0, big - 1.44 * w * h / 1e6))
+            + GB_PER_OUTPUT_MP * max(0.0, big - 1.44 * w * h / 1e6) + (SKIP_GB + SKIP_PER_MP * sw * sh / 1e6 if skip else 0.0))
 
 
-def full_gb(w, h, learned=(), src=None):
+def full_gb(w, h, learned=(), src=None, skip=False):
     """estimated peak with the whole model on the card; measurements of similar sizes (within 12%) can raise it. learned: dicts w, h, src,
-    peak_gb, resident (missing: made before blocks could wait, when more memory was needed)"""
+    peak_gb, resident (missing: made before blocks could wait, when more memory was needed), skip (missing: no frames were skipped)"""
     L = [m for m in learned if m.get("peak_gb") and m.get("resident") == BLOCKS and abs(mp(m["w"], m["h"]) / mp(w, h) - 1) < 0.12]
-    return formula_gb(w, h, src) + max([0.0] + [m["peak_gb"] - formula_gb(m["w"], m["h"], m.get("src")) for m in L])
+    return formula_gb(w, h, src, FULL, skip) + max([0.0] + [m["peak_gb"] - formula_gb(m["w"], m["h"], m.get("src"), FULL, m.get("skip")) for m in L])
 
 
-def least_gb(w, h, src=None):
+def least_gb(w, h, src=None, skip=False):
     """the least this size can do with"""
-    return max(LOAD_GB, min(formula_gb(w, h, src, LEAST), formula_gb(w, h, src, LEAN)))
+    return max(LOAD_GB, min(formula_gb(w, h, src, LEAST, skip), formula_gb(w, h, src, LEAN, skip)))
 
 
-def resident(w, h, limit, learned=(), src=None):
+def resident(w, h, limit, learned=(), src=None, skip=False):
     """how much of the model stays on the card: all 30 blocks if that fits, else as many as fit; -1 = none, and no command lists"""
-    full, lean = full_gb(w, h, learned, src), formula_gb(w, h, src, LEAN)
+    full, lean = full_gb(w, h, learned, src, skip), formula_gb(w, h, src, LEAN, skip)
     if full <= limit: return BLOCKS
     if lean > limit: return -1
     return max(0, min(BLOCKS - 1, int(BLOCKS * (limit - PARTLY_GB - lean) / (full - lean))))
 
 
-def peak_gb(w, h, limit, learned=(), src=None):
+def peak_gb(w, h, limit, learned=(), src=None, skip=False):
     """estimated peak under this limit"""
-    full = full_gb(w, h, learned, src); return full if full <= limit else max(least_gb(w, h, src), min(limit, full))
+    full = full_gb(w, h, learned, src, skip); return full if full <= limit else max(least_gb(w, h, src, skip), min(limit, full))
 
 
 def default_limit(card, total_gb):
@@ -101,12 +102,12 @@ def hard_cap(card, total_gb, limit):
     return max(1.0, min(total_gb - 0.3, limit + spare(card)))
 
 
-def fits(w, h, limit, src=None):
-    return least_gb(w, h, src) <= limit + 1e-6
+def fits(w, h, limit, src=None, skip=False):
+    return least_gb(w, h, src, skip) <= limit + 1e-6
 
 
-def card_needed(w, h, src=None):
-    return next((c for c in CARD_SIZES if default_limit("", c * 0.995) >= least_gb(w, h, src)), None)
+def card_needed(w, h, src=None, skip=False):
+    return next((c for c in CARD_SIZES if default_limit("", c * 0.995) >= least_gb(w, h, src, skip)), None)
 
 
 def card_status(card, total_gb):
@@ -132,16 +133,16 @@ def min_scale(sw, sh):
     return next(s for n, s in MIN_SCALE if sw * sh <= n)
 
 
-def suggest(sw, sh, limit, learned=()):
-    S = [s for s in shapes(sw, sh, 1, MAX_LISTED_SCALE) if fits(*s, limit, (sw, sh))]
-    L = [s for s in S if s[0] <= sw * MAX_SUGGESTED_SCALE and (mp(*s) <= MAX_SUGGESTED_MP or full_gb(*s, learned, (sw, sh)) <= limit - ROOMY_GB)]
+def suggest(sw, sh, limit, learned=(), skip=False):
+    S = [s for s in shapes(sw, sh, 1, MAX_LISTED_SCALE) if fits(*s, limit, (sw, sh), skip)]
+    L = [s for s in S if s[0] <= sw * MAX_SUGGESTED_SCALE and (mp(*s) <= MAX_SUGGESTED_MP or full_gb(*s, learned, (sw, sh), skip) <= limit - ROOMY_GB)]
     return (L or S[:1] or [None])[-1]
 
 
-def too_large(sw, sh, limit):
+def too_large(sw, sh, limit, skip=False):
     """None, or the sentence for a video of which not even the original size fits"""
-    if suggest(sw, sh, limit): return None
-    S = shapes(sw, sh, 1, MAX_LISTED_SCALE); need = S and card_needed(*S[0], (sw, sh))
+    if suggest(sw, sh, limit, (), skip): return None
+    S = shapes(sw, sh, 1, MAX_LISTED_SCALE); need = S and card_needed(*S[0], (sw, sh), skip)
     return f"This video is too large for the model on this GPU: {sw}x{sh} needs " + (f"a GPU with about {need} GB." if need else "more memory than any GPU has.")
 
 
@@ -153,19 +154,19 @@ def _thin(L, step):
     return out
 
 
-def size_options(sw, sh, limit, learned=(), smaller=5, larger=3):
+def size_options(sw, sh, limit, learned=(), smaller=5, larger=3, skip=False):
     """dropdown entries, suggested first, then smaller ones, then larger: dicts w, h, peak_gb, fits, suggested, low_scale, needs"""
-    best = suggest(sw, sh, limit, learned)
+    best = suggest(sw, sh, limit, learned, skip)
     if best is None: return []
     S = shapes(sw, sh, 1, MAX_LISTED_SCALE)
     down = _thin([best] + [s for s in reversed(S) if s[0] < best[0]], 1.09)[1:smaller + 1]
     up = [s for s in S if s[0] > best[0]]
-    ok = [s for s in up if fits(*s, limit, (sw, sh))]; no = [s for s in up if s not in ok]
+    ok = [s for s in up if fits(*s, limit, (sw, sh), skip)]; no = [s for s in up if s not in ok]
     up = _thin([best] + ok, 1.09)[1:larger + 1] + _thin(no, 1.12)[:2]
     def entry(s):
-        f = fits(*s, limit, (sw, sh))
-        return dict(w=s[0], h=s[1], peak_gb=round(peak_gb(*s, limit, learned, (sw, sh)), 2), fits=f, suggested=s == best,
-                    low_scale=s[0] / sw < min_scale(sw, sh) and s[0] < best[0], needs=None if f else card_needed(*s, (sw, sh)))
+        f = fits(*s, limit, (sw, sh), skip)
+        return dict(w=s[0], h=s[1], peak_gb=round(peak_gb(*s, limit, learned, (sw, sh), skip), 2), fits=f, suggested=s == best,
+                    low_scale=s[0] / sw < min_scale(sw, sh) and s[0] < best[0], needs=None if f else card_needed(*s, (sw, sh), skip))
     return [entry(s) for s in [best] + down + up]
 
 
@@ -187,10 +188,10 @@ def output_options(sw, sh, engine):
     return out
 
 
-def ms_per_frame(w, h, card="", learned=()):
-    """(milliseconds, measured?)"""
-    L = [m for m in learned if m.get("ms_per_frame")]
-    if not L: return MS_PER_MP * mp(w, h), False
+def ms_per_frame(w, h, card="", learned=(), skip=False):
+    """(milliseconds, measured?). Times with and without skipped frames never mix: without one with them, the time of a render of every frame is the guess"""
+    L = [m for m in learned if m.get("ms_per_frame") and bool(m.get("skip")) == bool(skip)]
+    if not L: return (ms_per_frame(w, h, card, learned)[0] if skip else MS_PER_MP * mp(w, h)), False
     L = sorted(L, key=lambda m: abs(math.log(mp(m["w"], m["h"]) / mp(w, h))))[:5]
     L = sorted(m["ms_per_frame"] / mp(m["w"], m["h"]) for m in L)
     return L[len(L) // 2] * mp(w, h), True

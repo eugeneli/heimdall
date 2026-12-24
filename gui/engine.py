@@ -17,7 +17,7 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 KERNELS = Path(os.environ.setdefault("TRITON_CACHE_DIR", str(DATA / "kernels")))
 sys.dont_write_bytecode = True; sys.path[:0] = [str(ROOT), str(ROOT / "gui")]
 import sizing
-KERNEL_FILES, MORE_FILES = 530, 175         # files in the kernel cache after a first preview; files another AI size adds (only for the progress bar)
+KERNEL_FILES, MORE_FILES, SKIP_FILES = 530, 175, 128       # files in the kernel cache after a first preview; files another AI size adds (only for the progress bar)
 BACK, OV = 3000, 8                          # frames searched backwards for the start of the shot; overlap of two pieces
 
 
@@ -32,6 +32,9 @@ class Problem(Exception):
     """a failure with a sentence for the user"""
 
 
+def skips(S): return S.get("skip", "off") == "on"                             # no key: from before the setting existed
+
+
 def pipeline_args(H, src, out, size, S, worker, crf, extra=()):
     """the window's settings as the arguments of hybrid_recavsr.py"""
     import hybrid_span
@@ -40,6 +43,7 @@ def pipeline_args(H, src, out, size, S, worker, crf, extra=()):
             "--tilted", "upright" if S["tilted"] == "on" else "off", "--worker", str(worker), *extra]
     if S["small_faces"] == "span" and hybrid_span.MODEL.exists(): argv.append("--span")
     if not S["deblock"]: argv.append("--no-deblock")
+    if skips(S): argv.append("--skip-frames")
     old, sys.argv = sys.argv, argv
     try: return H.get_args()
     finally: sys.argv = old
@@ -64,7 +68,7 @@ def pictures_ok(mean, src, pts):
 
 class Engine:
     def __init__(self):
-        self.rt = None; self.lean, self.tight, self.learned = False, set(), (); self.cancel = threading.Event(); self.id = None; self.before = self.compiled = 0
+        self.rt = None; self.lean, self.tight, self.learned, self.skip = False, set(), (), False; self.cancel = threading.Event(); self.id = None; self.before = self.compiled = 0
 
     # ---- progress
     def kernels(self):
@@ -76,7 +80,7 @@ class Engine:
 
     def watch(self, stop):
         """kernels being compiled show up as new files in their cache: that is 'Optimizing for your hardware'"""
-        last = self.before; base, total = (0, KERNEL_FILES) if last < 300 else (last, MORE_FILES)
+        last = self.before; base, total = (0, KERNEL_FILES) if last < 300 else (last, MORE_FILES); total += SKIP_FILES * self.skip
         while not stop.wait(0.7):
             n = self.kernels()
             if n > last + 2: self.compiled += n - last; send("progress", id=self.id, stage="optimizing", done=min(n - base, total - 1), total=total)
@@ -130,7 +134,7 @@ class Engine:
 
     # ---- one preview
     def preview(self, m):
-        S = m["settings"]; sizes = [tuple(s) for s in m["sizes"]]; t0 = time.time(); stop = threading.Event()
+        S = m["settings"]; self.skip = skips(S); sizes = [tuple(s) for s in m["sizes"]]; t0 = time.time(); stop = threading.Event()
         self.before = self.kernels(); self.compiled = 0; threading.Thread(target=self.watch, args=(stop,), daemon=True).start()
         try:
             self.load()
@@ -176,7 +180,7 @@ class Engine:
 
     def resident(self, size, src, memory_gb):
         """how much of the model stays on the card (blocks of 30); the rest waits in normal memory"""
-        card = self.torch.cuda.get_device_name(); return -1 if self.lean or (tuple(size), memory_gb) in self.tight else sizing.resident(*size, memory_gb - sizing.spare(card), self.learned, src)
+        card = self.torch.cuda.get_device_name(); return -1 if self.lean or (tuple(size), memory_gb) in self.tight else sizing.resident(*size, memory_gb - sizing.spare(card), self.learned, src, self.skip)
 
     def settle(self):
         """let copies that are under way end before anything frees the memory they write to"""
@@ -208,7 +212,10 @@ class Engine:
         e = min([c for c in cuts if c > f0] + [n])
         if a > s and (f0 - a < OV or e - a < 96): a -= HF.PIECE                # still inside the crossfade / last piece joined to the one before
         last = min([c for c in cuts if c >= f1] + [n])                         # 9 more frames: StaticLock looks ahead
-        b = min(last, a + 21 + -(-max(0, f1 + 9 - a - 21) // 8) * 8)
+        b = min(last, a + 21 + -(-max(0, f1 + 9 - a - 21) // 8) * 8); more = 0
+        if self.skip:                                                          # the frames shown are chosen, made and rendered as in the full render: that depends on a few after them
+            import hybrid_skip as SK; more = SK.TAIL; r = max([s] + [c for c in cuts if c < f1 + 9]); r += (f1 + 8 - r) // HF.PIECE * HF.PIECE
+            b = min(last, max(max(a, r) + SK.FIRST, f1 + 9 + more))
         if last - b < 4: b = last
         inner = [c for c in cuts if a < c < b]
         # face scan and routing of these frames
@@ -265,8 +272,8 @@ class Engine:
         if st["nan_count"] or not pictures_ok([(a + k, x, y) for k, x, y in mean], src, pts): out.unlink(missing_ok=True); raise Problem("The model gave a broken picture on this GPU, so it isn't supported yet.")
         self.clean()
         lo = a if a in (0, s) else a + OV                                     # the warm-up of a piece in mid-shot is not what the render shows
-        hi = b if b == last else b - 9
-        return dict(file=str(out), first=a, lo=min(lo, f0), hi=max(hi, f1), size=list(size), output=list(S["output"]), peak_gb=round(st["peak_reserved_gb"], 2), resident=args.resident, nan=st["nan_count"],
+        hi = b if b == last else b - 9 - more
+        return dict(file=str(out), first=a, lo=min(lo, f0), hi=max(hi, f1), size=list(size), output=list(S["output"]), peak_gb=round(st["peak_reserved_gb"], 2), resident=args.resident, skip=self.skip, nan=st["nan_count"],
                     retries=st["alloc_retries"], render_s=round(time.time() - t, 2), rendered=total, certain=sure,
                     ms_per_frame=round(1000 * sum(st["sec"].values()) / total, 1), gpu=torch.cuda.get_device_name(), fps=[info["fps"].numerator, info["fps"].denominator])
 
@@ -299,7 +306,7 @@ class Engine:
         """the area of m["path"] (a box per frame, source pixels) as it is now and in every version that fits, as clips: raw_* (what gets
         blended in), view_* (zoomed in, following the box, for the comparison), full_* (the whole picture with the fix)"""
         import numpy as np, recavsr_util as U, hybrid_span, fixes as X
-        t0 = time.time(); self.learned = m.get("learned", ()); self.load(); H, FX, R, torch = self.H, self.FX, self.R, self.torch; self.index_for(m["file"], m["index"]); S = m["settings"]; src, lo, hi, n = m["file"], m["lo"], m["hi"], m["hi"] - m["lo"]
+        t0 = time.time(); self.learned, self.skip = m.get("learned", ()), False; self.load(); H, FX, R, torch = self.H, self.FX, self.R, self.torch; self.index_for(m["file"], m["index"]); S = m["settings"]; src, lo, hi, n = m["file"], m["lo"], m["hi"], m["hi"] - m["lo"]
         torch.cuda.set_per_process_memory_fraction(min(1.0, max(.05, m["memory_gb"] / (torch.cuda.get_device_properties(0).total_memory / sizing.GB))))
         info = U.probe(src); wh = (info["width"], info["height"]); ow, oh = m["output"]; fps = info["fps"]; out = Path(m["out"]); out.mkdir(parents=True, exist_ok=True)
         P = np.array(m["path"], np.float32); whole = m["whole"]; Q = P * np.array([ow / wh[0], oh / wh[1]] * 2, np.float32); f = X.feather_of(Q, whole); rg = X.region_of(Q, f, (ow, oh))

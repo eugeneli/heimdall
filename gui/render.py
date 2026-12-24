@@ -68,7 +68,7 @@ class Render(QObject):
         a = self.app; out = Path(out)
         if out.suffix.lower() != ".mp4": out = out.with_name(out.name + ".mp4")
         if out.resolve() == Path(a.path).resolve() or out.exists(): a.notice("engine", "That file exists already. Choose another name."); return
-        st = {k: a.value(k) for k in ("output", "small_faces", "detail", "grain", "steady", "format", "crf", "tilted", "face_limit", "match", "deblock")}
+        st = {k: a.value(k) for k in ("output", "small_faces", "detail", "grain", "steady", "skip", "format", "crf", "tilted", "face_limit", "match", "deblock")}
         need = a.file_gb()
         same = os.path.splitdrive(self.dir)[0].lower() == os.path.splitdrive(out.resolve())[0].lower()      # the parts, then the finished video next to them
         for d, n in [(self.dir, need * (2 if same else 1))] + ([] if same else [(out.parent, need)]):
@@ -77,7 +77,7 @@ class Render(QObject):
             if free < n: a.notice("engine", f"Not enough space on {os.path.splitdrive(str(Path(d).resolve()))[0]} (needs up to {n:.0f} GB, {free:.0f} GB free)."); return
         e = a.value("ai_size"); real = any(m.get("full") and [m["w"], m["h"]] == e for m in a.learned())
         lo, hi = a.part(); part = dict(start=lo, frames=hi - lo) if hi - lo < a.info["frames"] else {}
-        self._shelve(lo, hi); sec = (hi - lo) * S.ms_per_frame(*e, a.gpu["name"], a.learned())[0] / 1000
+        self._shelve(lo, hi); sec = (hi - lo) * S.ms_per_frame(*e, a.gpu["name"], a.learned(), a.skips())[0] / 1000
         ahead = round(min(.25, max(.02, 60 / (60 + sec))), 3)                  # the bar's share for what comes before the first frame (about a minute)
         a.project["render"] = dict(part, ahead=ahead, id=f"{int(time.time())}", file=a.src, out=str(out), size=e, source=list(a.source()), settings=st, tested=real, label="Full render, " + a._label(e), asked=a._signature())
         (self.dir / "render_status.json").unlink(missing_ok=True); a.dismiss("fixes"); a.fixer.begin_render(st["output"], lo, hi); a.save(); self.resume()
@@ -214,7 +214,7 @@ class Render(QObject):
         m = self.st.get("measured")
         if not m or m == getattr(self, "_m", None): return
         self._m = m; L = self.app.learned_all.setdefault(m["gpu"], []); L[:] = [x for x in L if x.get("run") != m["run"]][-199:]
-        L.append(dict(run=m["run"], w=m["size"][0], h=m["size"][1], src=m["src"], peak_gb=m["peak_gb"], resident=m.get("resident"), full=True, frames=m["frames"], ms_per_frame=m["ms_per_frame"])); self.app.keep_learned()
+        L.append(dict(run=m["run"], w=m["size"][0], h=m["size"][1], src=m["src"], peak_gb=m["peak_gb"], resident=m.get("resident"), skip=m.get("skip", False), full=True, frames=m["frames"], ms_per_frame=m["ms_per_frame"])); self.app.keep_learned()
 
     def _look(self, force=False):
         """finished parts and face lists that are new in the render's folder"""
@@ -308,7 +308,7 @@ class Render(QObject):
         elif stage == "upscaling":
             opt = st.get("opt"); text = f"Optimizing for your hardware... {opt[0] / opt[1]:.0%}" if opt else "" if fps or self.spec().get("tested") else "Testing this size..."
             if fps: left = S.time_text((total - done) / fps, st.get("fresh", 0) < 500) + " left"
-            elif not text: left = S.time_text((total - done) * S.ms_per_frame(*self.spec()["size"], a.gpu["name"], a.learned())[0] / 1000, False) + " left (est.)"
+            elif not text: left = S.time_text((total - done) * S.ms_per_frame(*self.spec()["size"], a.gpu["name"], a.learned(), self.spec()["settings"].get("skip") == "on")[0] / 1000, False) + " left (est.)"
         else: text = self.STAGES.get(stage, "Getting ready...") + (f" {st.get('joined', 0) / total:.0%}" if stage == "joining" else f" {st['heads']:.0%}" if stage == "heads" and st.get("heads") else "")
         return dict(state=s, percent=int(part * 100), part=float(part), left=left, speed=f"{fps:.0f} fps" if fps and s == "running" and stage == "upscaling" else "", text=text, liveOn=a.prefs.get("live", True))
 

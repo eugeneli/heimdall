@@ -134,7 +134,7 @@ def kernel_files(): return sum(1 for f in KERNELS.rglob("*") if f.is_file()) if 
 
 
 # ============================================================================================== settings
-AUTO = dict(small_faces="span", detail="light", grain="auto", steady="auto", format="x264", crf=14, tilted="on", face_limit=[52, 60], match=0.85, deblock=True)
+AUTO = dict(small_faces="span", detail="light", grain="auto", steady="auto", skip="off", format="x264", crf=14, tilted="on", face_limit=[52, 60], match=0.85, deblock=True)
 HELP = {
     "ai_size": ("Model size", "The size the model works at. A larger size gives more detail but renders more slowly. The suggested size is the largest that fits the memory limit."),
     "output": ("Output size", "The size of the finished video."),
@@ -144,6 +144,7 @@ HELP = {
                                      "Off is the sharpest, but small faces can warp."),
     "grain": ("Grain", "Restores the original's grain, which the model removes. It makes the files bigger."),
     "steady": ("Steady detail", "Stops fine detail from shimmering when the camera moves. Auto uses it only in those shots."),
+    "skip": ("Skip frames", "Faster in calm scenes. Sharpness can vary."),
     "format": ("Video format", "H.264 plays almost everywhere. AV1 makes smaller files, but older devices may not play it."),
     "deinterlace": ("Deinterlacing", "For interlaced video. Full motion is the smoothest, but it doubles the render time."),
     "crf": ("File quality", "Lower numbers keep more detail and make bigger files."),
@@ -157,6 +158,7 @@ CHOICES = {
     "detail": [("light", "Light"), ("auto", "Auto"), ("strong", "Strong"), ("off", "Off")],
     "grain": [("auto", "Original"), ("off", "Off")],
     "steady": [("auto", "Auto"), ("on", "On"), ("off", "Off")],
+    "skip": [("off", "Off"), ("on", "On")],
     "format": [("x264", "H.264, 10-bit"), ("av1", "AV1, 10-bit")],
     "tilted": [("on", "On"), ("off", "Off")],
     "face_limit": [([40, 48], "40 to 48 px"), ([52, 60], "52 to 60 px"), ([70, 80], "70 to 80 px")],
@@ -165,7 +167,7 @@ CHOICES = {
 }
 BITS = {"x264": 0.30, "av1": 0.20}            # per pixel at the best quality: twice what test clips needed
 CRF = {"x264": ([14, 16, 18, 20], 14), "av1": ([16, 20, 24, 28], 16)}
-PREVIEW_KEYS = ("small_faces", "detail", "grain", "steady", "tilted", "face_limit", "match", "deblock")      # besides the sizes: what changes a preview's picture
+PREVIEW_KEYS = ("small_faces", "detail", "grain", "steady", "skip", "tilted", "face_limit", "match", "deblock")      # besides the sizes: what changes a preview's picture
 
 
 class App(QObject):
@@ -519,15 +521,17 @@ class App(QObject):
 
     # ============================================================ settings
     def _tape(self): return self.mode != "off" or (self.kind.get("share") or 0) > .2          # then the setting is worth seeing
-    basicKeys = Property("QStringList", lambda s: ["ai_size", "output"] + ["deinterlace"] * s._tape() + ["small_faces", "detail", "grain", "steady"], notify=keysChanged)
+    basicKeys = Property("QStringList", lambda s: ["ai_size", "output"] + ["deinterlace"] * s._tape() + ["small_faces", "detail", "grain", "steady", "skip"], notify=keysChanged)
     advancedKeys = Property("QStringList", lambda s: ["format", "crf", "tilted", "face_limit", "match", "deblock"] + ["deinterlace"] * (not s._tape()), notify=keysChanged)
 
     def source(self): return (self.info["w"], self.info["h"]) if self.info else None
 
+    def skips(self): return self.value("skip") == "on"
+
     def learned(self): return self.learned_all.get(self.gpu["name"], [])
 
     def sizes(self):
-        return S.size_options(self.info["w"], self.info["h"], self.limit(), self.learned()) if self.info else []
+        return S.size_options(self.info["w"], self.info["h"], self.limit(), self.learned(), skip=self.skips()) if self.info else []
 
     # ---- the memory limit: belongs to the card, not to one video
     def limit(self):
@@ -547,7 +551,7 @@ class App(QObject):
     def _limit_info(self):
         if not self.gpu["total"]: return dict(ok=False)
         lo, hi = S.limit_range(self.gpu["total"]); d, v = S.default_limit(self.gpu["name"], self.gpu["total"]), self.limit(); e = self.value("ai_size") if self.info else None
-        return dict(ok=hi > lo, low=lo, high=hi, start=d, value=v, total=self.gpu["total"], need=S.peak_gb(*e, v, self.learned(), self.source()) if e else 0.0, changed=v != d, over=v > d,
+        return dict(ok=hi > lo, low=lo, high=hi, start=d, value=v, total=self.gpu["total"], need=S.peak_gb(*e, v, self.learned(), self.source(), self.skips()) if e else 0.0, changed=v != d, over=v > d,
                     text=f"{v:.1f} GB" + (" (suggested)" if v == d else ""))
     limitInfo = Property("QVariantMap", _limit_info, notify=settingsChanged)
 
@@ -614,7 +618,7 @@ class App(QObject):
         self.project["settings"] = {}; self.prefs.get("limit_gb", {}).pop(self.gpu["name"], None); self._settings_moved()
 
     def _check_size(self):
-        t = S.too_large(*self.source(), self.limit()) if self.info and S.card_status(self.gpu["name"], self.gpu["total"])[0] in ("ok", "untested") else None
+        t = S.too_large(*self.source(), self.limit(), self.skips()) if self.info and S.card_status(self.gpu["name"], self.gpu["total"])[0] in ("ok", "untested") else None
         if t != self.notices.get("size"): self.notice("size", t) if t else self.dismiss("size")
 
     def _settings_moved(self):
@@ -651,12 +655,12 @@ class App(QObject):
     def _time(self):
         e = self.value("ai_size") if self.info else None
         if not e: return ""
-        ms, real = S.ms_per_frame(*e, self.gpu["name"], self.learned())
+        ms, real = S.ms_per_frame(*e, self.gpu["name"], self.learned(), self.skips())
         return S.time_text(ms * (self.part()[1] - self.part()[0]) / 1000, real) + ("" if real else " (est.)") 
 
     def _memory(self):
         e = self.value("ai_size") if self.info else None
-        return f"{S.peak_gb(*e, self.limit(), self.learned(), self.source()):.1f} of {self.gpu['total']:.0f} GB" if e else ""
+        return f"{S.peak_gb(*e, self.limit(), self.learned(), self.source(), self.skips()):.1f} of {self.gpu['total']:.0f} GB" if e else ""
 
     def file_gb(self):
         """the largest the finished video can get"""
@@ -674,18 +678,18 @@ class App(QObject):
 
     # ============================================================ building the kernels before they are needed
     def _build_key(self):
-        """[source, AI size, output size] of the open video, else of the last one, else of a usual 640x480 one"""
+        """[source, AI size, output size] of the open video (and "skip" if frames are skipped), else of the last one, else of a usual 640x480 one"""
         if self.info:
-            e = self.value("ai_size"); return [list(self.source()), e, self.value("output")] if e else None
+            e = self.value("ai_size"); return [list(self.source()), e, self.value("output")] + ["skip"] * self.skips() if e else None
         k = self.prefs.get("last_key")
-        if k and S.fits(*k[1], self.limit(), k[0]): return k
+        if k and S.fits(*k[1], self.limit(), k[0], "skip" in k): return k
         o = next((o for o in S.size_options(640, 480, self.limit(), self.learned()) if o["fits"]), None)
         return [[640, 480], [o["w"], o["h"]], list(S.output_options(640, 480, [o["w"], o["h"]])[0])] if o else None
 
     def _built(self):
         """the sizes whose kernels are there and up to date"""
         b = self.prefs.get("built") or {}
-        return b.get("sizes", []) if b.get("state") == self.kernel_state and kernel_files() >= b.get("files", 1) else []
+        return [x for k in b.get("sizes", []) for x in (k, k[:3])] if b.get("state") == self.kernel_state and kernel_files() >= b.get("files", 1) else []
 
     def _build(self):
         """on startup and when a video is opened: build what is missing or stale, then give the GPU memory back"""
@@ -695,11 +699,11 @@ class App(QObject):
         if not k: return
         if self.info and self.prefs.get("last_key") != k: self.prefs["last_key"] = k; self.save_timer.start()
         if k in self._built() or str(k) in self.build_skip: return
-        self.gpu = read_gpu(); need = S.peak_gb(*k[1], self.limit(), self.learned(), k[0]); own = self.engine is None
+        self.gpu = read_gpu(); need = S.peak_gb(*k[1], self.limit(), self.learned(), k[0], "skip" in k); own = self.engine is None
         if own and need > self.gpu["free"] + 0.8: self.build_timer.start(60000); return          # something else is using the card: not now
         if own: self._start_engine(low=True)
         self.unload_timer.stop(); self.build_count = getattr(self, "build_count", 0) + 1; self.build = dict(id=f"build.{self.build_count}", key=k, own=own, part=-1.0)
-        st = {x: AUTO[x] for x in PREVIEW_KEYS}; st.update(steady="on", output=k[2])
+        st = {x: AUTO[x] for x in PREVIEW_KEYS}; st.update(steady="on", output=k[2], skip="on" if "skip" in k else "off")
         self.engine.send(cmd="build", id=self.build["id"], source=k[0], sizes=[k[1]], settings=st, memory_gb=S.hard_cap(self.gpu["name"], self.gpu["total"], self.limit()), work=str(DATA / "build"), learned=self.learned())
         self.buildChanged.emit()
 
@@ -710,7 +714,7 @@ class App(QObject):
             if m["stage"] == "optimizing": b["part"] = m["done"] / m["total"]; self.buildChanged.emit()
         elif e in ("built", "error", "cancelled"):
             if e == "built":
-                sizes = self._built(); self.prefs["built"] = dict(state=self.kernel_state, files=m["kernels"], sizes=[x for x in sizes if x != b["key"]][-40:] + [b["key"]]); self.save()
+                sizes = self._built(); self.prefs["built"] = dict(state=self.kernel_state, files=m["kernels"], sizes=[x for i, x in enumerate(sizes) if x != b["key"] and x not in sizes[:i]][-40:] + [b["key"]]); self.save()
             else: self.build_skip.add(str(b["key"])); self.engine.note("background build:", m)      # a preview tries again and says what is wrong
             self.build = None; self.buildChanged.emit(); self.unload_timer.start()
             if self._build_key() in self._built() + [b["key"]] or e != "built": self.unload() if b["own"] else None
@@ -723,7 +727,8 @@ class App(QObject):
 
     # ============================================================ previews
     def _signature(self):
-        return dict(size=self.value("ai_size"), output=self.value("output"), **{k: self.value(k) for k in PREVIEW_KEYS})
+        """(skipping only when it is on: previews from before the setting existed still count as made with today's settings)"""
+        return dict(size=self.value("ai_size"), output=self.value("output"), **{k: self.value(k) for k in PREVIEW_KEYS if k != "skip" or self.skips()})
 
     def _covering(self, f):
         new = self.project.get("review")                                    # only the new and the earlier video then
@@ -812,7 +817,7 @@ class App(QObject):
             if tuple(b["key"][1]) == size: self.job["build"] = b["id"]; self.engine.send(cmd="cancel", id=b["id"])
             else: self.engine.close(now=True); self.engine, self.loaded, swapped = None, False, True
         if self.engine is None:
-            g = read_gpu(); need = S.peak_gb(*size, self.limit(), self.learned(), self.source())
+            g = read_gpu(); need = S.peak_gb(*size, self.limit(), self.learned(), self.source(), self.skips())
             if need > g["free"] + 0.8 and not swapped:       # (Windows can move the desktop's own memory aside, not a game's)
                 self.notice("engine", f"Other programs are using {g['total'] - g['free']:.1f} GB of GPU memory. Close some if this preview is slow.")
             self._start_engine()
@@ -878,7 +883,7 @@ class App(QObject):
 
     def _learn(self, m):
         """peak memory and speed of everything that ran, per card, kept on this PC only"""
-        j_src = self.job["src"]; L = self.learned_all.setdefault(m["gpu"], []); r = dict(w=m["size"][0], h=m["size"][1], src=j_src, peak_gb=m["peak_gb"], resident=m["resident"], full=False, frames=m["rendered"])
+        j_src = self.job["src"]; L = self.learned_all.setdefault(m["gpu"], []); r = dict(w=m["size"][0], h=m["size"][1], src=j_src, peak_gb=m["peak_gb"], resident=m["resident"], skip=m.get("skip", False), full=False, frames=m["rendered"])
         if not m["optimized"] and not self.job["cold"] and m["rendered"] >= 60:        # (the first run after loading is slower)
             r["ms_per_frame"] = m["ms_per_frame"]
         L.append(r); del L[:-200]; self.keep_learned()
