@@ -935,7 +935,7 @@ class App(QObject):
         if self.engine is None:
             g = read_gpu(); need = self.peak(size)
             if need > g["free"] + 0.8 and not swapped:       # (Windows can move the desktop's own memory aside, not a game's)
-                self.notice("engine", f"Other programs are using {g['total'] - g['free']:.1f} GB of GPU memory. Close some if this preview is slow.")
+                self.notice("engine", f"Other programs are using {g['total'] - g['free']:.1f} GB of {'' if MAC else 'GPU '}memory. Close some if this preview is slow.")
             self._start_engine()
         self.jobChanged.emit(); self.engineChanged.emit()
 

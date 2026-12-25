@@ -17,7 +17,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True; sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engine as EN                                # sets up the output, the kernel cache and the import path; loads no torch
 import fixes, live, sizing
-from engine import Problem, ROOT
+from engine import BROKEN, NO_ROOM, Problem, ROOT
 from live import lock_name, read_json
 
 MAC = sys.platform == "darwin"
@@ -314,7 +314,7 @@ class Full:
     def look(self, marks):
         try:
             if not EN.pictures_ok([(k, m, s) for k, (m, s) in marks.items()], self.src, self.E.pts):
-                self.bad = "The model gave a broken picture on this GPU, so it isn't supported yet."
+                self.bad = BROKEN
         except Exception as e: print("picture check:", repr(e), flush=True)
 
     def measured(self):
@@ -362,7 +362,7 @@ class Full:
                     E.clean(); self.checkpoint(); fails = 1 if self.covered(s) - x > 200 else fails + 1
                     if err == "disk": raise Problem("The disk is full. Make some room, then resume.")
                     if err == "memory" and a.resident >= 0: a.resident = -1; fails = 0; continue      # once more with all of the model waiting in normal memory
-                    if fails >= 2: raise Problem("Not enough GPU memory. Close other programs or raise the limit in Settings. Then resume." if err == "memory"
+                    if fails >= 2: raise Problem(NO_ROOM + " Close other programs or raise the limit in Settings. Then resume." if err == "memory"
                                                  else f"The render stopped because of an error. Details are in {self.d / 'render.log'}.")
             self.job.ok_file(s).write_text("{}")
         quiet.set()

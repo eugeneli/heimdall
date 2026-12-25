@@ -18,6 +18,12 @@ def memory():
 def name(): return subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip() or "Apple GPU"
 
 
+def neural(loaded=False):
+    """bytes of the Neural Engine's models: those in use on this Mac, or only those loaded so far"""
+    import metal_ane as A
+    return 0.136 * GB * (A.model.cache_info().currsize if loaded else (A.profile() or {}).get("blocks", 0))
+
+
 class Cuda:
     Event, synchronize, empty_cache = torch.mps.Event, staticmethod(lambda *a: torch.mps.synchronize()), staticmethod(torch.mps.empty_cache)
     is_available = staticmethod(torch.backends.mps.is_available)
@@ -28,15 +34,15 @@ class Cuda:
     peak = 0
 
     def note(self):
-        """Metal keeps no record of the most memory in use: called often, this does"""
-        self.peak = max(self.peak, torch.mps.driver_allocated_memory()); return self.peak
+        """Metal keeps no record of the most memory in use: called often, this does. With the Neural Engine's models, which PyTorch doesn't know of"""
+        self.peak = max(self.peak, torch.mps.driver_allocated_memory() + neural(True)); return self.peak
 
     def max_memory_reserved(self, *a): return self.note()
     def reset_peak_memory_stats(self, *a): self.peak = 0
 
     def set_per_process_memory_fraction(self, share, *a):
-        """share: of all memory. PyTorch counts from what macOS recommends as the most for the GPU"""
-        torch.mps.set_per_process_memory_fraction(min(1., share * memory() / torch.mps.recommended_max_memory()))
+        """share: of all memory, the Neural Engine's models included. PyTorch counts from what macOS recommends as the most for the GPU"""
+        torch.mps.set_per_process_memory_fraction(min(1., max(.05, (share * memory() - neural()) / torch.mps.recommended_max_memory())))
 
 
 class Torch:

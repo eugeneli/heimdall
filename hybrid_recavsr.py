@@ -410,7 +410,9 @@ def main():
     out = Path(a.output).resolve()
     if str(out) in (a.input, a.external): sys.exit("output must differ from the inputs")
     if out.exists() and not a.dry_run: sys.exit(f"{out} exists, not overwriting")
-    awake = ctypes.windll.kernel32.SetThreadExecutionState; awake(0x80000001)
+    if sys.platform == "darwin": sys.path.insert(0, str(HERE / "gui")); from platform_mac import Awake; mac = Awake(); awake = lambda x: mac(x == 0x80000001)
+    else: awake = ctypes.windll.kernel32.SetThreadExecutionState
+    awake(0x80000001)
     try:
         t0 = time.time(); scan, total, A, B, plan, segs, work = prepare(a, info, HERE / "full_run")
         small = sum(q - p for p, q, r in plan if r == "T"); n = B - A

@@ -24,6 +24,9 @@ BACK, OV = 3000, 8                          # frames searched backwards for the 
 
 class Cancelled(Exception): pass
 
+NO_ROOM = "Not enough memory." if MAC else "Not enough GPU memory."
+BROKEN = f"The model gave a broken picture on this {'Mac' if MAC else 'GPU'}, so it isn't supported yet."
+
 
 class Problem(Exception):
     """a failure with a sentence for the user"""
@@ -201,7 +204,7 @@ class Engine:
                     if self.lean: self.tight.add((size, wh, self.skip, m["memory_gb"]))
                     break
                 self.clean()                                                   # (only now nothing holds on to the broken-off render any more)
-                if k == len(tries) - 1: raise Problem("Not enough GPU memory. Close other programs or raise the limit in Settings.")
+                if k == len(tries) - 1: raise Problem(NO_ROOM + " Close other programs or raise the limit in Settings.")
                 if tries[k + 1][0] != size: send("note", id=self.id, kind="stepped_down", size=list(size), next=list(tries[k + 1][0]))
             if m["cmd"] == "build": Path(m["out"]).unlink(missing_ok=True); send("built", id=self.id, kernels=self.kernels())
             else: send("preview_done", id=self.id, seconds=round(time.time() - t0, 2), optimized=self.compiled > 20, **r)
@@ -333,7 +336,7 @@ class Engine:
         finally: self.R.Writer, H.Reader = self.writer_class, self.reader_class; self.R.sl_median = median
         st = json.loads(stats.read_text()); live.clear()
         if st["nan_count"] or not pictures_ok([(a + k, x, y) for k, x, y in mean], src, pts):
-            out.unlink(missing_ok=True); raise Problem("The model gave a broken picture on this GPU, so it isn't supported yet.")
+            out.unlink(missing_ok=True); raise Problem(BROKEN)
         self.clean()
         # shown is only what was asked for: the frames before it are the model's run-up, those after it what the last steps look ahead at
         return dict(file=str(out), first=a, lo=f0, hi=f1, size=list(size), output=list(S["output"]), peak_gb=round(st["peak_reserved_gb"], 2), resident=args.resident, skip=self.skip, nan=st["nan_count"],
@@ -474,7 +477,7 @@ class Engine:
                 import traceback; traceback.print_exc(); sys.stderr.flush(); text = f"{type(e).__name__}: {e}"
                 full = type(e).__name__ == "OutOfMemoryError"; del e; self.clean_safe()
                 send("error", id=self.id, **(dict(kind="problem",
-                                                  text="Not enough GPU memory. Close other programs or raise the limit in Settings.")
+                                                  text=NO_ROOM + " Close other programs or raise the limit in Settings.")
                                              if full else dict(kind="crash", text=text[:300])))
             self.id = None
 

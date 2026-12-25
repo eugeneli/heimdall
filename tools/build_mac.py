@@ -11,7 +11,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 WINDOWS = ("launcher/", "tools/", "tests/", "winface.ps1", "gui/frame.py", ".git")          # what the Mac app doesn't need
-LEFT_OUT = ("test", "idlelib", "tkinter", "turtledemo", "lib2to3", "__pycache__", "site-packages", "itcl*", "tcl*", "tk*", "thread*", "libtcl*", "libtk*", "_tkinter*", "pkgconfig", "*.a", "*.tbd*")
+LEFT_OUT = ("test", "idlelib", "tkinter", "turtledemo", "lib2to3", "__pycache__", "site-packages", "itcl*", "tcl*", "tk*", "thread[0-9]*", "libtcl*", "libtk*", "_tkinter*", "pkgconfig", "*.a", "*.tbd*")
 MOVIES = ["public.movie", "public.video", "org.matroska.mkv", "public.avi", "public.mpeg", "public.mpeg-2-transport-stream"]
 run = lambda *a, **k: subprocess.run([str(x) for x in a], check=True, **k)
 
