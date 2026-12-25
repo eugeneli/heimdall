@@ -120,6 +120,7 @@ class Container:
         """(frame, timestamp); the frame may be the same object again"""
         if not self.fill: yield from ((f, f.pts) for f in self.c.decode(self.v.real) if f.pts is not None); return
         n, last, at = self.fill["n"], None, -1; goal = self._slot(self.sought) if self.sought is not None and self.sought >= 0 else None; back = 60
+        if goal is not None and goal <= 0: goal = None                                        # from the start: pictures missing there are filled in too
         it = self._good()
         while True:
             f = next(it, None)

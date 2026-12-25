@@ -71,6 +71,24 @@ with tempfile.TemporaryDirectory() as t:
             for at in (15, 22, 52, 64, 75, N - 1):
                 with av.open(d) as c:
                     v = c.streams.video[0]; c.seek(L[max(0, at * k - 30)][0], stream=v, backward=True); x = next(x for x in c.decode(v) if x.pts >= L[at * k][0]); ok(x.pts == L[at * k][0], (name, mode, "seek", at)); ok(np.abs(luma(x) - L[at * k][1]).mean() < 6, (name, mode, "seek picture", at, np.abs(luma(x) - L[at * k][1]).mean()))
+    f = Path(t) / "cut.mkv"                                              # cut without encoding again: no keyframe before frame 25, so nothing to see until then
+    with av.open(str(Path(t) / "whole.mkv"), "w") as c:
+        s = c.add_stream("libx264", rate=F, options={"g": "30", "keyint_min": "30", "sc_threshold": "0", "bf": "0"}); s.width, s.height, s.pix_fmt = W, H, "yuv420p"
+        for i in range(N):
+            for p in s.encode(av.VideoFrame.from_ndarray(np.concatenate([field(i), np.full((H // 2, W), 128, np.uint8)]), format="yuv420p")): c.mux(p)
+        for p in s.encode(None): c.mux(p)
+    with av.open(str(Path(t) / "whole.mkv")) as a, av.open(str(f), "w") as c:
+        v = a.streams.video[0]; s = c.add_stream_from_template(v); L = [p for p in a.demux(v) if p.pts is not None][5:]; t0 = L[0].pts
+        for p in L: p.pts -= t0; p.dts = p.pts; p.stream = s; c.mux(p)
+    with av.open(str(f)) as c: v = c.streams.video[0]; P = sorted(p.pts for p in c.demux(v) if p.pts is not None); g = D.grid(P, v.time_base, F)[0]
+    d = D.make(Path(t) / "cut.dei", f, "off", "tff", g)
+    for seek in (False, True):
+        with av.open(d) as c:
+            v = c.streams.video[0]
+            if seek: c.seek(0, stream=v, backward=True)
+            L = [luma(x) for x in c.decode(v)]
+        ok(len(L) == N - 5 and np.array_equal(L[0], L[25]) and not np.array_equal(L[25], L[26]), ("cut", seek, len(L)))
+    ok(U.scan(d, Path(t), quiet=True, nproc=2)["frames"] == N - 5, "cut scan")
     f = Path(t) / "vfr.mkv"; T = [round(i * 1000 / 29.97) for i in range(40)] + [2000 + 100 * i for i in range(10)] + [3000 + 17 * i for i in range(40)]      # 30, 10, then 60 fps
     with av.open(str(f), "w") as c:
         s = c.add_stream("libx264", rate=30); s.width, s.height, s.pix_fmt = W, H, "yuv420p"; s.codec_context.time_base = Fraction(1, 1000)
