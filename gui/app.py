@@ -144,7 +144,7 @@ HELP = {
                                      "Off is the sharpest, but small faces can warp."),
     "grain": ("Grain", "Restores the original's grain, which the model removes. It makes the files bigger."),
     "steady": ("Steady detail", "Stops fine detail from shimmering when the camera moves. Auto uses it only in those shots."),
-    "skip": ("Skip frames", "Faster in calm scenes. Sharpness can vary."),
+    "skip": ("Skip frames", "Trades some quality for speed. Calm scenes render faster, but their sharpness can vary."),
     "format": ("Video format", "H.264 plays almost everywhere. AV1 makes smaller files, but older devices may not play it."),
     "deinterlace": ("Deinterlacing", "For interlaced video. Full motion is the smoothest, but it doubles the render time."),
     "crf": ("File quality", "Lower numbers keep more detail and make bigger files."),
