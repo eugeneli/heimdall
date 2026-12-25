@@ -116,7 +116,7 @@ def _render(rt, a, info, ra, info_scan, plan, A, B, out, stats):
                 if kind == "T": continue
                 while cur < i and P[cur][3] == "T" and s - P[cur][0] - at > 500: advance(8)      # don't run far ahead of a long stretch without the model
                 store.pull_to(e2 - A); yield i, torch.stack([store.lr[j - A] for j in range(s, e2)]), esize, 42
-        eng = engine(rt, esize) if any(p[3] == "R" for p in P) else None; streams = 1 if sum(p[3] == "R" for p in P) == 1 else None; through = [0, 0]
+        eng = engine(rt, esize) if any(p[3] == "R" for p in P) else None; streams = 1 if a.resident < 0 or sum(p[3] == "R" for p in P) == 1 else None; through = [0, 0]
         run = eng and (SK.run(eng, feed(), metal_ane.GpuMark, count=through, streams=streams) if a.skip_frames else eng.run(feed(), streams))
         try:
             for i, k, rgb in run or ():
