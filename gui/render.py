@@ -77,7 +77,7 @@ class Render(QObject):
             if free < n: a.notice("engine", f"Not enough space on {os.path.splitdrive(str(Path(d).resolve()))[0]} (needs up to {n:.0f} GB, {free:.0f} GB free)."); return
         e = a.value("ai_size"); real = any(m.get("full") and [m["w"], m["h"]] == e for m in a.learned())
         lo, hi = a.part(); part = dict(start=lo, frames=hi - lo) if hi - lo < a.info["frames"] else {}
-        self._shelve(lo, hi); sec = (hi - lo) * S.ms_per_frame(*e, a.gpu["name"], a.learned(), a.skips())[0] / 1000
+        self._shelve(lo, hi); sec = (hi - lo) * a.speed(e, a.skips())[0] / 1000
         ahead = round(min(.25, max(.02, 60 / (60 + sec))), 3)                  # the bar's share for what comes before the first frame (about a minute)
         a.project["render"] = dict(part, ahead=ahead, id=f"{int(time.time())}", file=a.src, out=str(out), size=e, source=list(a.source()), settings=st, tested=real, label="Full render, " + a._label(e), asked=a._signature())
         (self.dir / "render_status.json").unlink(missing_ok=True); a.dismiss("fixes"); a.fixer.begin_render(st["output"], lo, hi); a.save(); self.resume()
@@ -114,7 +114,7 @@ class Render(QObject):
     def discard(self):
         """give up a paused render: its finished parts are deleted"""
         if self.state != "paused": return
-        w = self.st.get("work") or self._work()
+        w = self.st.get("work") or self._work() or self.spec().get("work", "")
         self._sweep(w, "*")
         for f in ("render_status.json", "render.json"): (self.dir / f).unlink(missing_ok=True)
         lo, hi = self.stretch(); self.app.project.pop("render", None); self._unshelve(lo, hi); self.state, self.st = "", {}; self._look(True); self.app.save(); self.changed.emit(); self.app.settingsChanged.emit()
@@ -308,7 +308,7 @@ class Render(QObject):
         elif stage == "upscaling":
             opt = st.get("opt"); text = f"Optimizing for your hardware... {opt[0] / opt[1]:.0%}" if opt else "" if fps or self.spec().get("tested") else "Testing this size..."
             if fps: left = S.time_text((total - done) / fps, st.get("fresh", 0) < 500) + " left"
-            elif not text: left = S.time_text((total - done) * S.ms_per_frame(*self.spec()["size"], a.gpu["name"], a.learned(), self.spec()["settings"].get("skip") == "on")[0] / 1000, False) + " left (est.)"
+            elif not text: left = S.time_text((total - done) * a.speed(self.spec()["size"], self.spec()["settings"].get("skip") == "on")[0] / 1000, False) + " left (est.)"
         else: text = self.STAGES.get(stage, "Getting ready...") + (f" {st.get('joined', 0) / total:.0%}" if stage == "joining" else f" {st['heads']:.0%}" if stage == "heads" and st.get("heads") else "")
         return dict(state=s, percent=int(part * 100), part=float(part), left=left, speed=f"{fps:.0f} fps" if fps and s == "running" and stage == "upscaling" else "", text=text, liveOn=a.prefs.get("live", True))
 

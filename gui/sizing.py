@@ -12,7 +12,8 @@ THE RULE (all numbers are the constants below; change them here)
      has plenty of room. Larger sizes are listed too, up to MAX_LISTED_SCALE: pickable if they fit, else greyed out with the memory they need.
   5. Small sources need more scale: 480x352 was garbled at 2x and clean at 3x, while 576x320 and 736x414 were fine at 2x and
      640x480 at 2.2x. Too few cases for a formula, so MIN_SCALE is a table by source pixels; sizes below it carry a warning.
-  6. The source's own size costs memory too. The model size is never below the source's: if not even that fits, the video is too
+  6. No size above MAX_MP: one layer of the model would hold more than 2^31 numbers. Only cards with 48 GB and more get that far.
+  7. The source's own size costs memory too. The model size is never below the source's: if not even that fits, the video is too
      large for the card.
 """
 import math
@@ -33,6 +34,7 @@ MS_PER_MP = 43.0                         # render time per frame and megapixel o
 MAX_SUGGESTED_SCALE, MAX_LISTED_SCALE = 3.02, 4.0
 MAX_SUGGESTED_MP, ROOMY_GB = 1.54, 1.9    # larger takes longer: suggested only where the whole model fits with this much to spare
 MAX_SHAPE_ERROR = 0.004
+MAX_MP = 19.0
 MIN_SCALE = [(175_000, 2.9), (10 ** 12, 1.95)]   # (up to this many source pixels, scale below which pictures may be garbled)
 TESTED = ("RTX 5070",)                   # cards someone has really run it on, exact model
 CARD_SIZES = (8, 10, 12, 16, 20, 24, 32, 48, 96)
@@ -125,7 +127,7 @@ def shapes(sw, sh, lo, hi):
     out = []
     for w in range(math.ceil(sw * lo / 32) * 32, int(sw * hi) + 1, 32):
         h = round(w * sh / sw / 2) * 2
-        if h and abs(w / h / (sw / sh) - 1) <= MAX_SHAPE_ERROR: out.append((w, h))
+        if h and abs(w / h / (sw / sh) - 1) <= MAX_SHAPE_ERROR and mp(w, h) <= MAX_MP: out.append((w, h))
     return out
 
 
@@ -139,10 +141,16 @@ def suggest(sw, sh, limit, learned=(), skip=False):
     return (L or S[:1] or [None])[-1]
 
 
-def too_large(sw, sh, limit, skip=False):
-    """None, or the sentence for a video of which not even the original size fits"""
+def too_large(sw, sh, limit, skip=False, top=0.0):
+    """None, or the sentence for a video of which not even the original size fits. top: how far the limit can be raised"""
     if suggest(sw, sh, limit, (), skip): return None
-    S = shapes(sw, sh, 1, MAX_LISTED_SCALE); need = S and card_needed(*S[0], (sw, sh), skip)
+    if skip and suggest(sw, sh, limit): return "This video needs too much GPU memory with Skip frames on. Turn it off in Settings."
+    S = shapes(sw, sh, 1, MAX_LISTED_SCALE)
+    if not S: return f"This video is too large for the model: {sw}x{sh}."
+    if fits(*S[0], top, (sw, sh)):
+        off = skip and not fits(*S[0], top, (sw, sh), True); gb = math.ceil(least_gb(*S[0], (sw, sh), skip and not off) * 10 - 1e-6) / 10
+        return f"This video needs a memory limit of at least {gb:.1f} GB. Raise it in Settings" + (" and turn off Skip frames." if off else ".")
+    need = card_needed(*S[0], (sw, sh), skip)
     return f"This video is too large for the model on this GPU: {sw}x{sh} needs " + (f"a GPU with about {need} GB." if need else "more memory than any GPU has.")
 
 
@@ -188,13 +196,20 @@ def output_options(sw, sh, engine):
     return out
 
 
-def ms_per_frame(w, h, card="", learned=(), skip=False):
-    """(milliseconds, measured?). Times with and without skipped frames never mix: without one with them, the time of a render of every frame is the guess"""
+def slower(blocks):
+    """about how much longer a frame takes with only this many blocks on the card (None: measured before blocks could wait)"""
+    return 1.0 if blocks is None or blocks >= BLOCKS else 1.6 if blocks < 0 else 1.2 - 0.2 * blocks / BLOCKS
+
+
+def ms_per_frame(w, h, card="", learned=(), skip=False, blocks=BLOCKS):
+    """(milliseconds, measured?) with this many blocks on the card, see resident(). Times with and without skipped frames never mix: without
+    one with them, the time of a render of every frame is the guess. Times with and without waiting blocks only do as a guess, too."""
     L = [m for m in learned if m.get("ms_per_frame") and bool(m.get("skip")) == bool(skip)]
-    if not L: return (ms_per_frame(w, h, card, learned)[0] if skip else MS_PER_MP * mp(w, h)), False
+    if not L: return (ms_per_frame(w, h, card, learned, False, blocks)[0] if skip else MS_PER_MP * mp(w, h) * slower(blocks)), False
+    kind = lambda b: 2 if b is None or b >= BLOCKS else b >= 0; same = [m for m in L if kind(m.get("resident")) == kind(blocks)]; L = same or L
     L = sorted(L, key=lambda m: abs(math.log(mp(m["w"], m["h"]) / mp(w, h))))[:5]
-    L = sorted(m["ms_per_frame"] / mp(m["w"], m["h"]) for m in L)
-    return L[len(L) // 2] * mp(w, h), True
+    L = sorted(m["ms_per_frame"] / slower(m.get("resident")) / mp(m["w"], m["h"]) for m in L)
+    return L[len(L) // 2] * mp(w, h) * slower(blocks), bool(same)
 
 
 def time_text(sec, rough=True):

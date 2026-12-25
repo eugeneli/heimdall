@@ -42,7 +42,7 @@ https://github.com/user-attachments/assets/3286b874-ec0e-4804-bd63-94baab2615a1
 
 ## Usage
 
-Open a video to compare original vs. upscaled side by side. Preview a single frame or 5 seconds anywhere on the timeline, tweak settings if needed, then render the whole video or a range (with live preview and pause/resume). Audio is kept in sync (AAC/MP3 copied as-is, other formats converted) and frame counts are verified against the source.
+Open a video to compare original vs. upscaled side by side. Preview a single frame or 5 seconds anywhere on the timeline, tweak settings if needed, then render the whole video or a range (with live preview and pause/resume). Audio is kept in sync (MP3 and 48 kHz stereo AAC are copied as-is, everything else, including surround sound, becomes stereo AAC) and frame counts are verified against the source.
 
 ## Settings
 
@@ -72,13 +72,13 @@ You can also adjust the **VRAM limit** in Settings. It defaults to a safe cap fo
 
 - **Windows 11**
 - **NVIDIA RTX 50-series GPU** (recent driver, ≥ 8 GB VRAM) — relies on 50-series NVFP4 precision. Developed and tested on an RTX 5070 (12 GB); smaller cards automatically offload parts of the model to system RAM (same output, slower, up to ~6 GB extra RAM).
-- **Disk space:** Final output size plus temporary render segments (checked before starting).
+- **Disk space:** About 16 GB for installing. Rendering needs the final output size plus temporary render segments (checked before starting).
 
 On an RTX 5070, SD video renders at roughly **15–25 s per 300 frames** (about 2–4 hours for a 2-hour movie). Kernels compile in the background on launch, so your first preview usually won't wait the extra minute.
 
 ## Installing
 
-Download the zip from the [latest release](../../releases/latest), extract it somewhere writable (e.g. `C:\Heimdall`), and run `Heimdall.exe`. First launch downloads ~9 GB of Python packages and checksum-verified model weights (resumable if interrupted).
+Download the zip from the [latest release](../../releases/latest), extract it somewhere writable (e.g. `C:\Heimdall`), and run `Heimdall.exe`. First launch downloads ~9 GB of Python packages and checksum-verified model weights. If it's interrupted, finished model files are kept and the current one continues where it stopped.
 
 To uninstall, delete the folder. If your install path contains non-ASCII characters and setup fails, move it to a simple ASCII path.
 

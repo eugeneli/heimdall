@@ -50,7 +50,7 @@ static class Program {
 
     public static void StartApp(string[] args) {
         var a = new StringBuilder("-I -X utf8 " + Quote(Path.Combine(Root, "app", "upscaler_gui.py")));
-        foreach (var x in args) a.Append(" ").Append(Quote(x));
+        foreach (var x in args) a.Append(" ").Append(Quote(File.Exists(x) ? Path.GetFullPath(x) : x));     // (the app starts in another folder)
         var i = new ProcessStartInfo(Py("pythonw.exe"), a.ToString()); i.UseShellExecute = false; i.WorkingDirectory = Root;
         Process.Start(i);
     }
@@ -132,6 +132,7 @@ class SetupForm : Form {
             if (ev == "ready") ready = true; else if (ev == "need") need = m; else if (ev == "error") err = (string)m["text"];
         }, () => UI(() => {
             if (ready) { Launch(); return; }
+            object check; if (need != null && need.TryGetValue("check", out check) && (bool)check) { Begin(); return; }      // nothing to download
             if (need != null) {
                 var gb = Convert.ToDouble(need["gb"]); bool pk = Convert.ToInt32(need["packages"]) > 0, fs = ((System.Collections.ICollection)need["files"]).Count > 0;
                 step.Text = string.Format("Heimdall needs to download its {0} ({1:0.#} GB) before it can start.",

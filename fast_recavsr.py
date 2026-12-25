@@ -101,7 +101,8 @@ class Reader:
         self.th.start()
 
     def _convert(self, f):
-        a = f.reformat(width=self.lr_wh[0], height=self.lr_wh[1], format="rgb24", interpolation="LANCZOS").to_ndarray()
+        import deinterlace
+        a = f.reformat(width=self.lr_wh[0], height=self.lr_wh[1], format="rgb24", interpolation="LANCZOS", src_colorspace=deinterlace.matrix(f)).to_ndarray()
         t = self.torch.empty(a.shape, dtype=self.torch.uint8, pin_memory=True)
         t.numpy()[...] = a
         return t
@@ -116,7 +117,7 @@ class Reader:
             if pts is None:
                 pts = []
                 for p in c.demux(vs):
-                    if p.pts is not None:
+                    if p.pts is not None and not p.is_discard:
                         pts.append(p.pts)
                     if len(pts) > self.start + 64:
                         break

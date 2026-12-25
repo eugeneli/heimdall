@@ -6,7 +6,7 @@
 Only the standard library: it runs before anything else is installed. Everything goes inside the folder (portable_env());
 the packages are the versions in requirements.txt, the models are checked against their published SHA-256.
 """
-import hashlib, http.client, importlib.metadata as MD, json, os, re, shutil, subprocess, sys, sysconfig, threading, time, urllib.error, urllib.request
+import hashlib, http.client, importlib.metadata as MD, json, msvcrt, os, re, shutil, subprocess, sys, sysconfig, threading, time, urllib.error, urllib.request
 from pathlib import Path
 
 APP = Path(os.path.abspath(__file__)).parent; ROOT = APP.parent       # (not resolve(): it would undo the launcher's short path, see ascii_root)
@@ -111,7 +111,8 @@ def norm(n): return re.sub(r"[-_.]+", "-", n).lower()
 
 
 def missing_packages():
-    have = {norm(d.metadata["Name"]): d.version for d in MD.distributions() if d.metadata["Name"]}
+    # (~...: what pip had moved aside when it was stopped in the middle of an update)
+    have = {norm(d.metadata["Name"]): d.version for d in MD.distributions() if d.metadata["Name"] and not getattr(d, "_path", Path()).name.startswith("~")}
     return [(n, v) for n, v in PACKAGES if have.get(norm(n)) != v]
 
 
@@ -133,15 +134,14 @@ def missing_files():
 def plan():
     pk, fs = missing_packages(), missing_files()
     if not pk and not fs: return say("ready")
-    gb = (PACKAGES_GB if pk else 0) + sum(left(f) for f in fs) / 1e9
-    say("need", gb=round(gb, 1), packages=len(pk), files=[cap(f[0]) for f in fs])
+    more = sum(left(f) for f in fs)                              # nothing: files that came from another folder, only to be checked
+    say("need", gb=round((PACKAGES_GB if pk else 0) + more / 1e9, 1), packages=len(pk), files=[cap(f[0]) for f in fs], check=not pk and not more)
 
 
 def left(f):
-    """bytes still to download for a file: a part from an earlier try counts"""
-    p = ROOT / f[1]; part = p.with_name(p.name + ".part")
-    try: return max(0, f[3] - part.stat().st_size)
-    except OSError: return f[3]
+    """bytes still to download for a file: a part from an earlier try counts, and a whole file only has to be checked"""
+    p = ROOT / f[1]; size = lambda x: x.stat().st_size if x.exists() else 0
+    return 0 if size(p) == f[3] else max(0, f[3] - size(p.with_name(p.name + ".part")))
 
 
 def free_gb(): return shutil.disk_usage(ROOT).free / 1e9
@@ -150,8 +150,9 @@ def free_gb(): return shutil.disk_usage(ROOT).free / 1e9
 def pip(todo, log, after):
     """installs the missing packages, reporting each download (after: bytes still to come once they are in)"""
     tmp = DATA / "tmp" / "pip"; shutil.rmtree(tmp, ignore_errors=True); tmp.mkdir(parents=True)
+    for x in Path(sysconfig.get_paths()["purelib"]).glob("~*"): shutil.rmtree(x, ignore_errors=True)      # left by an update that was stopped
     env = dict(os.environ, TMP=str(tmp), TEMP=str(tmp), PIP_CONFIG_FILE=os.devnull, PYTHONUTF8="1")
-    cmd = [sys.executable, "-I", "-m", "pip", "install", "--no-cache-dir", "--disable-pip-version-check", "--no-warn-script-location",
+    cmd = [sys.executable, "-I", "-m", "pip", "install", "--isolated", "--no-cache-dir", "--disable-pip-version-check", "--no-warn-script-location",
            "--progress-bar", "raw", "--index-url", "https://pypi.org/simple", "--extra-index-url", TORCH_INDEX] + [f"{n}=={v}" for n, v in todo]
     log.write(" ".join(cmd) + "\n"); log.flush()
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace", env=env,
@@ -210,7 +211,11 @@ def fetch(name, rel, url, size, sha, after=0):
         before = have
         try:
             with urllib.request.urlopen(q, timeout=60) as r:
-                if have and not (r.status == 206 and (r.headers.get("Content-Range") or "").startswith(f"bytes {have}-")):
+                there = r.headers.get("Content-Range") or ""; rest = r.status == 206 and there.startswith(f"bytes {have}-")
+                total = there.rsplit("/", 1)[-1] if r.status == 206 else r.headers.get("Content-Length")
+                if (total or "").isdigit() and int(total) != size or (r.headers.get("Content-Type") or "").startswith("text/"):
+                    raise lost("something else came back, maybe a login page")        # (the part stays as it is)
+                if have and not rest:
                     have = 0; h = hashlib.sha256()                                    # the server ignored the resume: start over
                 with open(part, "ab" if have else "wb") as f:
                     for b in iter(lambda: r.read(1 << 20), b""):
@@ -231,16 +236,18 @@ def fetch(name, rel, url, size, sha, after=0):
         idle = 0 if have > before else idle + 1                  # the server ended early: ask again from there, but not forever
         if idle >= 3 and have < size: raise lost("the server stopped sending")
     say("bytes", done=size, total=size, after=after)
-    if have != size or h.hexdigest() != sha:
+    if have != size or part.stat().st_size != size or h.hexdigest() != sha:
         part.unlink(missing_ok=True); raise Stop(f"The {name} arrived damaged. Try again.")
     os.replace(part, p)
 
 
 def run():
-    try: DATA.mkdir(exist_ok=True); log = open(DATA / "setup.log", "a", encoding="utf8")
+    try: DATA.mkdir(exist_ok=True); log = open(DATA / "setup.log", "a", encoding="utf8"); lock = open(DATA / "setup.lock", "w")
     except OSError:
         return say("error", text=f"Heimdall can't write to its folder ({ROOT}). Move the folder somewhere like Documents and start it again.")
-    with log:
+    with log, lock:
+        try: msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)              # Windows lets go of it when this process ends, however that happens
+        except OSError: return say("error", text="Heimdall is already being set up in another window.")
         log.write(f"\n--- {time.ctime()}\n")
         try:
             say("step", n=1, text="Checking this PC"); check_pc()
@@ -248,13 +255,13 @@ def run():
             need = (PACKAGES_GB * PACKAGES_ROOM if pk else 0) + sum(left(f) for f in fs) / 1e9
             if free_gb() < need + 1:
                 raise Stop(f"Not enough free space on {ROOT.drive or 'this drive'}: {free_gb():.0f} GB free, about {need + 1:.0f} GB needed.")
-            if pk: say("step", n=2, text="Installing components"); pip(pk, log, sum(f[3] for f in fs))
+            if pk: say("step", n=2, text="Installing components"); pip(pk, log, sum(left(f) for f in fs))
             seen = record()
             for k, f in enumerate(fs):
                 p = ROOT / f[1]
                 if not (p.exists() and p.stat().st_size == f[3] and sha_of(p, f[0]) == f[4]):
                     say("step", n=3, text=f"Downloading models ({k + 1} of {len(fs)})"); say("text", text=cap(f[0]))
-                    fetch(*f, after=sum(g[3] for g in fs[k + 1:]))
+                    fetch(*f, after=sum(left(g) for g in fs[k + 1:]))
                 st = p.stat(); seen[f[1]] = [st.st_size, st.st_mtime_ns]; RECORD.write_text(json.dumps(seen, indent=1), encoding="utf8")
             if missing_packages(): raise Stop("Installing the components failed. Details are in data\\setup.log.")
             say("ready")

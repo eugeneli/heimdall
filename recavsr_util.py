@@ -56,8 +56,9 @@ def probe(src):
     fps = snap_fps(v)
     has_audio = bool(c.streams.audio)
     rw, rh = v.width // 2 * 2, v.height // 2 * 2
+    cc = v.codec_context; hd = deinterlace.matrix(cc) != cc.colorspace                   # HD that doesn't name its colour matrix
     c.close()
-    return dict(width=w, height=h, raw_width=rw, raw_height=rh, fps=fps, has_audio=has_audio)
+    return dict(untagged_hd=hd, width=w, height=h, raw_width=rw, raw_height=rh, fps=fps, has_audio=has_audio)
 
 
 def first_pts(src):
@@ -65,7 +66,7 @@ def first_pts(src):
     with av.open(str(src)) as c:
         L = []
         for p in c.demux(c.streams.video[0]):
-            if p.pts is not None: L.append(p.pts)
+            if p.pts is not None and not p.is_discard: L.append(p.pts)
             if len(L) >= 64: break
     return min(L, default=0)
 
@@ -118,7 +119,7 @@ def scan(src, cache_dir=None, quiet=False, nproc=None, on=None):
     say(f"scanning source for frame count and scene cuts (once, {nproc} parallel decoders)...")
     c = av.open(src)
     v = c.streams.video[0]
-    pk = sorted((p.pts, p.is_keyframe) for p in c.demux(v) if p.pts is not None)   # packet scan, no decode
+    pk = sorted((p.pts, p.is_keyframe) for p in c.demux(v) if p.pts is not None and not p.is_discard)   # packet scan, no decode
     tb = v.time_base
     c.close()
     n, t0 = len(pk), float(pk[0][0] * tb)
@@ -215,7 +216,7 @@ def _copied(s, t_from, duration):
 
 def _encoded(s, ao, t_from, duration):
     """any other audio as AAC 48 kHz stereo. A hole in the source's sound (0.1 s or more), or a late start, stays one: silence is put
-    there, else everything after it would come too early"""
+    there, else everything after it would come too early. Where there is more sound than time (0.1 s or more), the surplus is left out"""
     import collections
     bad = [0]; sought = t_from > 10
 
@@ -234,10 +235,14 @@ def _encoded(s, ao, t_from, duration):
                     if late > 50: return
                     continue
                 late, begun = 0, True; yield f, t
-    new = lambda: av.AudioResampler(format="fltp", layout="stereo", rate=48000); rs, n, kind = new(), 0, None; it = frames(); ahead = collections.deque(x for x in [next(it, None)] if x)
+    new = lambda: av.AudioResampler(format="fltp", layout="stereo", rate=48000); rs, n, kind, extra = new(), 0, None, 0; it = frames(); ahead = collections.deque(x for x in [next(it, None)] if x)
 
     def out(g):
-        nonlocal n
+        nonlocal n, extra
+        if extra:
+            k = min(extra, g.samples); extra -= k
+            if k == g.samples: return []
+            g = av.AudioFrame.from_ndarray(np.ascontiguousarray(g.to_ndarray()[:, k:]), format="fltp", layout="stereo"); g.sample_rate = 48000
         g.pts, g.time_base = n, Fraction(1, 48000); n += g.samples; return ao.encode(g)
     while ahead:
         f, t = ahead.popleft(); x = next(it, None)
@@ -248,6 +253,7 @@ def _encoded(s, ao, t_from, duration):
             rs = new()
         kind = k
         gap = 0 if t is None else round((t - t_from) * 48000) - n
+        if gap < -4800 and not extra and x and x[1] is not None and abs(x[1] - t - f.samples / f.sample_rate) < .05: extra = -gap
         if gap > (4800 if n else 240) and (x is None or x[1] is None or 0 <= x[1] - t < 1):       # (a single wild timestamp is none)
             for g in rs.resample(None) or (): yield from out(g)
             rs = new(); gap = round((t - t_from) * 48000) - n

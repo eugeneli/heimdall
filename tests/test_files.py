@@ -1,5 +1,5 @@
 """Awkward video files: reading from any frame, sound that changes, clocks that jump, very short shots, damaged results, a full disk.
-CPU only, about half a minute:  python -I -X utf8 tests/test_files.py"""
+Colours, film, separate fields, cut files. CPU only, about half a minute:  python -I -X utf8 tests/test_files.py"""
 import json, os, queue, subprocess, sys, tempfile, threading, time
 from fractions import Fraction
 from pathlib import Path
@@ -8,7 +8,7 @@ from types import SimpleNamespace as NS
 ROOT = Path(__file__).resolve().parents[1]; sys.dont_write_bytecode = True; sys.path[:0] = [str(ROOT), str(ROOT / "gui")]
 if (ROOT / "gui_local.json").exists(): [os.environ.setdefault(k, v) for k, v in json.loads((ROOT / "gui_local.json").read_text(encoding="utf8")).items()]
 import numpy as np, av, torch
-import deinterlace as D, recavsr_util as U, fast_recavsr as R, hybrid_facefix as FX, hybrid_motion as HM
+sys.path.append(str(ROOT / ".gui_deps")); import deinterlace as D, recavsr_util as U, fast_recavsr as R, hybrid_facefix as FX, hybrid_motion as HM
 
 checks, W, H = 0, 320, 240
 
@@ -143,4 +143,107 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
             if k == 60: p.pts += round(5 / p.time_base)
             p.stream = v; o.mux(p)
     m = analyse(T / "wild.mkv", T / "p5"); ok("jump" not in m and m["index"]["frames"] == 300, ("wild", m))
+
+    # HD that doesn't name its colour matrix is BT.709, SD is BT.601, a named one counts; HDR is noticed
+    import media
+    def patch(f, w, h, matrix, tag, trc=2):
+        with av.open(str(f), "w") as c:
+            s = c.add_stream("libx264", rate=30); s.width, s.height, s.pix_fmt = w, h, "yuv420p"; s.codec_context.colorspace, s.codec_context.color_trc = tag, trc
+            for i in range(9):
+                g = av.VideoFrame.from_ndarray(np.full((h, w, 3), (200, 60, 40), np.uint8), format="rgb24").reformat(format="yuv420p", dst_colorspace=matrix); g.colorspace, g.color_trc = tag, trc
+                for p in s.encode(g): c.mux(p)
+            for p in s.encode(None): c.mux(p)
+    for name, w, h, matrix, tag in (("hd", 1280, 720, 1, 2), ("wide", 1280, 536, 1, 2), ("hd709", 1280, 720, 1, 1), ("hd601", 1280, 720, 5, 5), ("sd", 640, 480, 5, 2), ("sd709", 640, 480, 1, 1)):
+        f = T / f"col_{name}.mp4"; patch(f, w, h, matrix, tag); r = R.Reader(f, 0, 9, (w, h), Plain); x = r.get().numpy()[h // 2, w // 2].astype(int); [r.get() for _ in range(9)]; ok(np.abs(x - (200, 60, 40)).max() <= 3, (name, x))
+        with av.open(str(f)) as c: g = next(c.decode(c.streams.video[0])); im = media.Decoder._image(None, g, (None, None, media.VideoReformatter()), (64, 48)).pixelColor(30, 20)
+        ok(max(abs(im.red() - 200), abs(im.green() - 60), abs(im.blue() - 40)) <= 3, (name, "window")); ok(U.probe(f)["untagged_hd"] == (name in ("hd", "wide")) and not media.probe(f)["hdr"], (name, "probe"))
+    patch(T / "hdr.mp4", 1280, 720, 9, 9, 18); ok(media.probe(T / "hdr.mp4")["hdr"], "hdr")
+
+    # film on a DVD: frames shown for 2 and 3 fields in turn, whichever comes first
+    for n in (240, 1000, 1001, 50001):
+        for first in (2, 3):
+            P = np.concatenate([[0], np.cumsum(np.resize([first, 5 - first], n - 1))]) * 1501.5; g = D.even(np.rint(P).astype(np.int64), Fraction(1, 90000)); ok((g["fps"], g["n"]) == ("24000/1001", n), (n, first, g))
+    P = np.concatenate([np.arange(300) * 3000, 900000 + np.arange(300) * 6000]); g = D.even(P, Fraction(1, 90000)); ok(g["fps"] == "30" and g["n"] == 899, ("two rates", g))
+
+    # a file cut without encoding it again: the frames before the cut are no frames
+    with av.open(str(T / "g.mp4")) as c, av.open(str(T / "cut.mp4"), "w") as o:
+        v = o.add_stream_from_template(c.streams.video[0]); tb = c.streams.video[0].time_base; q = round(120 / 30 / tb); L = [p for p in c.demux(video=0) if p.dts is not None]; k = max(i for i, p in enumerate(L) if p.is_keyframe and p.pts <= q)
+        for p in L[k:]: p.pts -= q; p.dts -= q; p.stream = v; o.mux(p)
+    with av.open(str(T / "cut.mp4")) as c: n = sum(p.is_discard for p in c.demux(video=0)); ok(n == 20, ("discarded", n))
+    m = analyse(T / "cut.mp4", T / "p6"); ok(m["index"]["frames"] == 180 and "scanned" in m and "failed" not in m, ("cut", m)); ok(read(T / "cut.mp4", 0, 2) == [120, 121] and read(T / "cut.mp4", 100, 2) == [220, 221], "cut frames")
+    f = D.make(T / "cut.dei", T / "cut.mp4", "same", "tff"); ok(len(stamps(f)) == 180 and U.first_pts(f) == stamps(f)[0], "cut, deinterlaced")
+
+    # half-pictures stored one by one (H.264 fields), each with a time of its own: one frame for two of them
+    def field(y, bottom, k):                                                     # raw macroblocks, so no encoder is needed
+        b = []; u = lambda n, v: b.extend((v >> i) & 1 for i in range(n - 1, -1, -1)); ue = lambda v: (u((v + 1).bit_length() - 1, 0), u((v + 1).bit_length(), v + 1)); data = bytearray()
+        ue(0); ue(7); ue(0); u(4, 0); u(1, 1); u(1, bottom); bottom or ue(k & 1); u(8, bottom); u(1, 0) if bottom else u(2, 0); ue(0); ue(1)
+        for m in range(160):
+            ue(25); b += [0] * (-len(b) % 8); r, c = divmod(m, 20); data += np.packbits(np.array(b, np.uint8)).tobytes() + np.clip(y[r * 16:r * 16 + 16, c * 16:c * 16 + 16], 1, 254).astype(np.uint8).tobytes() + bytes([128]) * 128; b.clear()
+        return nal(0x41 if bottom else 0x65, bytes(data) + b"\x80")
+    def nal(h, p):
+        o, z = bytearray(), 0
+        for x in p:
+            if z >= 2 and x <= 3: o.append(3); z = 0
+            o.append(x); z = z + 1 if x == 0 else 0
+        return b"\0\0\0\1" + bytes([h]) + bytes(o)
+    def head(*L):
+        b = []
+        for n, v in L: v, n = (v + 1, 2 * (v + 1).bit_length() - 1) if n == 0 else (v, n); b += [(v >> i) & 1 for i in range(n - 1, -1, -1)]
+        b.append(1); b += [0] * (-len(b) % 8); return np.packbits(np.array(b, np.uint8)).tobytes()
+    sps = nal(0x67, head((8, 77), (8, 0), (8, 40), (0, 0), (0, 0), (0, 0), (0, 4), (0, 1), (1, 0), (0, 19), (0, 7), (4, 2), (3, 6), (4, 1), (32, 1), (32, 50), (5, 0b10010)))
+    pps = nal(0x68, head((0, 0), (0, 0), (2, 0), (0, 0), (0, 0), (0, 0), (3, 0), (0, 0), (0, 0), (0, 0), (3, 4)))
+    def moving(i): y = np.full((256, 320), 60.); y[:, 4 * (i % 70):4 * (i % 70) + 40] = 200; return y
+    film(T / "tmpl.ts", 3)
+    for whole in (True, False):
+        f = T / f"fields_{whole}.ts"
+        with av.open(str(T / "tmpl.ts")) as a, av.open(str(f), "w") as c:
+            s = c.add_stream_from_template(a.streams.video[0])
+            for k in range(100):
+                x, y = nal(9, b"\x10") + sps + pps + field(moving(2 * k)[0::2], 0, k), field(moving(2 * k + 1)[1::2], 1, k)
+                for d, at in ((x + y, 0),) if whole else ((x, 0), (nal(9, b"\x10") + y, 1800)):
+                    p = av.Packet(d); p.pts = p.dts = 90000 + 3600 * k + at; p.time_base = Fraction(1, 90000); p.is_keyframe = at == 0; p.stream = s; c.mux(p)
+        ok((D.fields(f) is None) == whole, ("fields", whole, D.fields(f))); m = analyse(f, T / f"pf_{whole}"); g = m["timing"]["grid"]; ok(m["index"]["frames"] == 100 and m["timing"]["fields"] != whole and g["n"] == 100 and g["fps"] == "25" and not m["timing"]["holes"], (whole, m["timing"]))
+        d = D.make(T / f"fields_{whole}.dei", f, "double", "tff", None if whole else g); L = []
+        with av.open(d) as c:
+            for x in c.decode(c.streams.video[0]): L.append(int(np.argmax(x.to_ndarray(format="gray")[128] > 130)) // 4)
+        ok(len(L) == 200 and L[10:60] == list(range(10, 60)), ("motion", whole, L[8:28])); ok(len(stamps(d)) == 200 and U.probe(d)["fps"] == 50, "deinterlaced")
+    ok(all(D.fields(T / x) is None for x in ("a.ts", "f.mkv", "g.mp4", "mixed.ts", "cut.mp4")), "whole frames")
+
+    # sound whose clock runs too fast doesn't get later and later
+    f = T / "fast.mkv"; rate = 44100
+    with av.open(str(f), "w") as c:
+        s = c.add_stream("libx264", rate=30); s.width, s.height, s.pix_fmt = W, H, "yuv420p"; a = c.add_stream("flac", rate=rate, layout="mono"); a.format = "s16"
+        for i in range(1200):
+            for p in s.encode(av.VideoFrame.from_ndarray(np.full((H * 3 // 2, W), 90, np.uint8), format="yuv420p")): c.mux(p)
+        for p in s.encode(None): c.mux(p)
+        for k in range(0, int(40 * rate / .98), 1152):                               # 2% more samples than time; a tone in every fifth second
+            t = (k + np.arange(1152)) / rate * .98; x = (np.sin(t * 5000) * 9000 * (t % 5 < .5)).astype(np.int16)
+            g = av.AudioFrame.from_ndarray(x[None], format="s16", layout="mono"); g.sample_rate, g.pts = rate, k
+            for p in a.encode(g): p.pts = p.dts = round(p.pts * .98); c.mux(p)
+        for p in a.encode(None): p.pts = p.dts = round(p.pts * .98); c.mux(p)
+    film(T / "v3.mp4", 1200, preset="ultrafast"); U.add_audio(f, T / "v3.mp4", T / "fast_out.mp4", 0.0, 40.0)
+    with av.open(str(T / "fast_out.mp4")) as c: y = np.concatenate([x.to_ndarray()[0] for x in c.decode(c.streams.audio[0])])
+    on = np.abs(y[:len(y) // 480 * 480]).reshape(-1, 480).max(1) > .1; at = [float(i / 100) for i in np.nonzero(on & ~np.r_[False, on[:-1]])[0]]; late = [t - 5 * round(t / 5) for t in at if min(t % 5, 5 - t % 5) < .4]
+    ok(len({round(t / 5) for t in at}) >= 8 and max(map(abs, late)) < .16 and abs(len(y) / 48000 - 40) < .15, ("fast sound", at, len(y) / 48000))
+
+    # the face size limit counts for tilted faces too
+    J = list(range(0, 80, 4)); face = [[[160., 120., 55., 70], [160., 120., 55., 35]] for _ in J]; tr = [(0, np.array([[160., 120., 55.]] * len(J)), 0, len(J))]
+    was = FX.LO, FX.HI; FX.LO, FX.HI = 40, 48; ok(len(FX.tilted(J, face, tr)) == 1, "55 px, limit 48"); FX.LO, FX.HI = was; ok(FX.tilted(J, face, tr) == [], "55 px, limit 60")
+
+    # Cancel also reaches a job that is still waiting for its turn
+    E, Q, said, ran = EN.Engine(), queue.Queue(), [], []; EN.IN = iter(Q.get, None); EN.send = lambda e, **k: said.append((e, k.get("id"))); busy = threading.Event()
+    def job(m): ran.append(m["id"]); busy.set(); [(E.say("x"), time.sleep(.02)) for _ in range(20)]
+    E.preview = E.build = job; threading.Thread(target=E.run, daemon=True).start(); put = lambda **k: Q.put(json.dumps(k))
+    put(cmd="build", id="b"); busy.wait(5); put(cmd="preview", id="1.1"); put(cmd="preview", id="1.2"); put(cmd="cancel", id="1.1"); time.sleep(.1); ok(ran == ["b"], ran)
+    e = time.time() + 10
+    while ran[-1] != "1.2" and time.time() < e: time.sleep(.02)
+    put(cmd="cancel", id="1.2"); time.sleep(.5); ok(ran == ["b", "1.2"] and ("cancelled", "1.1") in said and ("cancelled", "1.2") in said, (ran, said))
+
+    # no memory for the versions of a fix: once more with the model out of the way
+    class Full(Exception): pass
+    E = EN.Engine(); E.rt, E.torch, n = 1, NS(OutOfMemoryError=Full), []; E.settle = E.clean = lambda: None
+    def versions(m):
+        n.append(E.lean)
+        if not E.lean: raise Full
+    E.versions = versions; E.fix({}); ok(n == [False, True] and not E.lean, n)
 print(f"files: {checks} checks passed", file=SAY, flush=True); os._exit(0)

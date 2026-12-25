@@ -87,7 +87,7 @@ class Full:
         a.no_face_blend = not self.blend and a.tilted == "off"
         if self.blend and not a.no_pose:
             import torch
-            if not (Path(torch.hub.get_dir()) / "checkpoints" / "keypointrcnn_resnet50_fpn_coco-fc266e95.pth").exists(): a.no_pose = True; self.put(note="no_pose")   # never download by itself
+            if not (Path(torch.hub.get_dir()) / "checkpoints" / "keypointrcnn_resnet50_fpn_coco-fc266e95.pth").exists(): a.no_pose = a.no_pose_model = True; self.put(note="no_pose")   # never download by itself
         if not self.blend: a.no_pose = True
         self.scan, self.total, self.A, self.B, self.plan, self.segs, self.work = H.prepare(a, self.info, self.d, self.d)
         self.work.mkdir(exist_ok=True); (self.work / "plan.json").write_text(json.dumps(self.plan)); (self.work / "scan.json").write_text(json.dumps(self.scan))
