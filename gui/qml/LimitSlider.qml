@@ -1,6 +1,6 @@
 import QtQuick
 
-// how much GPU memory the AI may use: the bar is the whole card, gold what the chosen size needs, the knob the limit
+// how much GPU memory the model may use: the bar is the whole card, gold what the chosen size needs, the knob the limit
 Item {
     id: r; height: 48
     readonly property var v: App.limitInfo

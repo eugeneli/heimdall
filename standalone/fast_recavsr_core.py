@@ -3,11 +3,11 @@
 Same model, same int8 ConvRot weights, same streaming semantics as recavsr/session.py's VideoStream/DecoderStream
 (kernels="fast"); only the execution changes:
 
-  1. LQ prep on the GPU: uint8 frames are uploaded (7 MB instead of a 118 MB float32 tensor) and bilinear-resized on
+  1. LQ prep on the GPU: uint8 frames are uploaded and bilinear-resized on
      the GPU. 2x bilinear weights are 0.25/0.75, so the result is bit-identical to the CPU path.
-  2. LQ projection (two causal 4x3x3 Conv3d, 3.3 TFLOP per block, 16 % of the baseline): a Triton channels-last
-     implicit-GEMM conv with fp16 tensor-core accumulation promoted to fp32 every 4 K-tiles (107 TF vs 63 TF for cuDNN
-     bf16, and 2.6x more precise than bf16 inputs). The bf16 weights are re-laid out in place to channels_last_3d (the
+  2. LQ projection (two causal 4x3x3 Conv3d): a Triton channels-last
+     implicit-GEMM conv with fp16 tensor-core accumulation promoted to fp32 every 4 K-tiles: faster
+     and more precise than cuDNN with bf16. The bf16 weights are re-laid out in place to channels_last_3d (the
      module stays usable, no extra VRAM) and converted to fp16 in registers.
   3. Fused QKV: to_q/to_k/to_v int8 ConvRot weights concatenated into one [9216, 3072] buffer (the modules keep views of
      it, no extra VRAM): one activation rotate+quantize and one wider GEMM instead of three.
@@ -16,10 +16,9 @@ Same model, same int8 ConvRot weights, same streaming semantics as recavsr/sessi
      then runs QK^T on int8 tensor cores (exact int32 accumulation) and PV with fp16 accumulation per 64-key tile,
      promoted into an fp32 accumulator.
   5. FlashDecoder in fp16 (linear weights pre-cast once instead of an fp32->bf16 cast per call) with cuBLAS fp16
-     accumulation (117 vs 68 TF; fp16 operands are more precise than the reference's bf16 ones).
+     accumulation: faster and more precise than the reference's bf16.
 
-What already was optimal and is kept: comfy-kitchen's int8 ConvRot cutlass GEMMs (~215 TOPS, above our Triton FP8
-fp16-acc 188 TFLOPS and Triton int8 160 TOPS), its fused adaln / rope / gated-residual epilogues, the fixed-timestep
+Kept from the reference: comfy-kitchen's int8 ConvRot GEMMs, its fused adaln / rope / gated-residual epilogues, the fixed-timestep
 modulation and cross-attention K/V computed once per video (recavsr.dit.Conditioning).
 """
 import dataclasses
@@ -356,10 +355,10 @@ def _wino_vgemm_kernel(V, U, Mout, NT, t0, Cin: tl.constexpr, Cout: tl.constexpr
 
 
 class _CausalConvCLWino(_CausalConvCL):
-    """conv1 of the LQ projection (4x3x3, stride (2,1,1), pad 1) as Winograd F(2x2, 3x3), 2026-12-16: 2.25x fewer
+    """conv1 of the LQ projection (4x3x3, stride (2,1,1), pad 1) as Winograd F(2x2, 3x3): 2.25x fewer
     multiplies. Per frame, the 16 transformed 4x4 input tiles go to a 4-slot ring (V, fp16); per output frame 16 GEMMs
     V_ij @ U_ij (U = G g G^T, fp16, made once) with fp16 MMA promoted to fp32 every K-tile, M in fp32, then
-    y = A^T M A + bias. Error vs fp32 = the direct kernel's (1.6e-3 relative); conv1 21.7 -> 11.8 ms per call.
+    y = A^T M A + bias. Error vs fp32 = the direct kernel's (1.6e-3 relative).
     V + M are ~0.27 GB at 1472x828 during the call."""
 
     WBM, WBN, WWARPS, WSTAGES = 64, 128, 4, 3
@@ -406,7 +405,7 @@ class FastLQProj:
     def __init__(self, lq_proj):
         self.m = lq_proj
         self.c1, self.c2 = _CausalConvCLWino(lq_proj.conv1), _CausalConvCL(lq_proj.conv2)
-        self.c2.BM, self.c2.WARPS, self.c2.STAGES = 64, 4, 3    # conv2: 6.76 -> 6.23 ms, bit-identical (sweep 2026-12-16)
+        self.c2.BM, self.c2.WARPS, self.c2.STAGES = 64, 4, 3
         self.n1 = lq_proj.norm1.weight.detach().float().reshape(-1).contiguous()
         self.n2 = lq_proj.norm2.weight.detach().float().reshape(-1).contiguous()
         self.e1, self.e2 = lq_proj.norm1.eps, lq_proj.norm2.eps
@@ -486,7 +485,7 @@ def _win_attn_i8_kernel(Q8, QS, K8, KS, V16, OUT, P,
     """Same visibility as recavsr's _paired_local (clamped spatial window over every listed plane), on pre-rotated
     int8 Q/K (scores in log2 units) and fp16 V. The key box is what the tile's clamped windows cover (at most
     ROWS x COLS; on the 26x46 grid with a 22x40 window almost every tile needs 22x40 of 25x46: 14 of 18 chunks).
-    Per call as exact as before; 2026-12-16."""
+    """
     spatial_tile, temporal_tile, head = tl.program_id(0), tl.program_id(1), tl.program_id(2)
     SPAN: tl.constexpr = HEIGHT * WIDTH
     y0 = spatial_tile // tl.cdiv(WIDTH, BW) * BH
@@ -612,9 +611,7 @@ def _dec_hg_kernel(Q, K, V, OUT, HEIGHT: tl.constexpr, WIDTH: tl.constexpr, HQ: 
                    BH: tl.constexpr, BW: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, ACC16: tl.constexpr):
     """_dec_local_acc16_kernel with GH query heads (those of one KV head) x BT query frames (they share
     (qt + Q_OFFSET) // R, so the same key planes) x BH x BW positions per tile, so all of them use each loaded key tile;
-    the key halo is cut to the window's exact extent and clamped at the frame border. 2026-12-16:
-    frames -13%, heads + exact halo another -6% of the decoder; per call as exact as the old kernel; 66-68 dB after the
-    decoder's frame caches = the rounding level."""
+    the key halo is cut to the window's exact extent and clamped at the frame border."""
     n: tl.constexpr = HEIGHT * WIDTH
     S: tl.constexpr = BH * BW
     pid0, tile_x, bk = tl.program_id(0), tl.program_id(1), tl.program_id(2)
@@ -703,7 +700,7 @@ def _make_dec_local_attention(original):
     return local_attention
 
 
-# ===================================================================================== decoder block glue (2026-12-16)
+# ===================================================================================== decoder block glue
 
 
 @triton.jit
@@ -830,14 +827,14 @@ def prepare_model(model):
     for blk in tm.blocks:
         _fuse_qkv(blk.attn1)
     # decoder: linear weights fp32/bf16 -> fp16 once (norm weights stay fp32). layers.Linear is no nn.Linear: it was
-    # skipped and cast bf16 -> fp16 on every call (decoder -4%, bit-identical; 2026-12-16)
+    # skipped and cast bf16 -> fp16 on every call
     for mod in dec.modules():
         if isinstance(mod, torch.nn.Linear) or (isinstance(mod, L.Linear) and not isinstance(mod.weight, QuantizedTensor)
                                                 and mod.weight.dtype in (torch.bfloat16, torch.float32)):
             mod.weight.data = mod.weight.data.to(torch.float16)
             if mod.bias is not None:
                 mod.bias.data = mod.bias.data.to(torch.float16)
-    import recavsr.flashdecoder as FD  # runtime rebinding only, the file is untouched
+    import recavsr.flashdecoder as FD
     if not getattr(FD.local_attention, "_fast", False):
         FD.local_attention = _make_dec_local_attention(FD.local_attention)
     _prepare_dec_glue(dec)

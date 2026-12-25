@@ -38,15 +38,15 @@ def _scan_dense(src, total, skip, a, b, work, reuse=None):
     J, T = work / f"dense_{a}_{b}.json", work / f"dense_{a}_{b}.npy"
     if J.exists() and T.exists(): d = json.loads(J.read_text()); return d["idx"], d["faces"], np.load(T, mmap_mode="r")
     known = {}
-    if reuse: d = json.loads(Path(reuse[0]).read_text()); o = reuse[1]; known = {i: f for i, f in zip(d["idx"], d["faces"]) if not o[i]}      # another run's detections
+    if reuse: d = json.loads(Path(reuse[0]).read_text()); o = reuse[1]; known = {i: f for i, f in zip(d["idx"], d["faces"]) if not o[i]}
     sys.path.append(HF.CV); import av, cv2
     c = av.open(src); v = c.streams.video[0]; v.thread_type = "AUTO"; fps = float(U.snap_fps(v))
-    idx, th, buf, fut = [], [], [], []; t1 = time.time(); one = a if -(-a // STEP) * STEP >= b else None      # so few frames that none would be looked at: the first one is
+    idx, th, buf, fut = [], [], [], []; t1 = time.time(); one = a if -(-a // STEP) * STEP >= b else None      # too few frames for a regular sample: take the first
     t0 = U.first_pts(src)
     it = U.frames_from(c, v, fps, t0, a)
     with ThreadPoolExecutor(SCAN_THREADS or max(2, os.cpu_count() // 3)) as ex:
         for f in it:
-            i = round(float((f.pts - t0) * v.time_base) * fps)     # frame ordinal also when the stream starts after 0
+            i = round(float((f.pts - t0) * v.time_base) * fps)
             if i < a: continue
             if i >= b: break
             if i % STEP and i != one: continue
@@ -102,10 +102,10 @@ def tilted(idx, faces, tracks, lo=None, hi=210, deg=35, wh=None):
 
 def track(idx, faces, th, edges, w):
     """list of (k0, xyz array): one centre/size per sample from sample k0 on"""
-    HF.CV in sys.path or sys.path.append(HF.CV); import cv2       # also when the scan came from cache
+    HF.CV in sys.path or sys.path.append(HF.CV); import cv2
     s = th.shape[2] / w; idx = np.array(idx); D = [cluster(F) for F in faces]; out = []
 
-    def step(k, ref, tpl0, tpl, x, y, h):                       # follow a face into sample k
+    def step(k, tpl0, tpl, x, y, h):                       # follow a face into sample k
         g = th[k]; r = max(4, int(h * s * .5)); R = r + max(4, int(h * s * .5)); cx, cy = round(x * s), round(y * s)
         G = cv2.copyMakeBorder(np.asarray(g), R, R, R, R, cv2.BORDER_REPLICATE); cx += R; cy += R
         if not (R <= cx < G.shape[1] - R and R <= cy < G.shape[0] - R): return None
@@ -143,7 +143,7 @@ def track(idx, faces, th, edges, w):
                 for _ in range(150 // STEP):
                     k += d
                     if not k0 <= k < k1: break
-                    q = step(k, None, tpl0, tpl, x, y, h)
+                    q = step(k, tpl0, tpl, x, y, h)
                     if q is None: break
                     x, y, tpl = q; P[k] = (x, y, h)
             Q.append((P, {k: P[k] for k in range(min(t), max(t) + 1)}))          # (followed, really detected) span
@@ -176,7 +176,7 @@ def weights(tracks, idx, n0, n1, skip, edges, swap=()):
     return W
 
 
-def patched(patches, i, y, cuts, fps, st={}):
+def patched(patches, i, y, cuts, st={}):
     """frame i of the old file -> newly upscaled clip (--patches), crossfaded where it starts / ends inside a shot"""
     import av
     for p, q, q2, f in patches:
@@ -204,7 +204,7 @@ def segment_weights(src, total, skip, a, b, cuts, w, work, pose=False):
     if wc != w: tl = to_display(tl, w, wc)
     (work / f"tilted_{a}_{b}.json").write_text(json.dumps(tl))
     W = weights(tr, idx, a, b, skip, E)
-    if wc != w: W = {i: [(x * w / wc, y, z, q) for x, y, z, q in v] for i, v in W.items()}    # x to display pixels
+    if wc != w: W = {i: [(x * w / wc, y, z, q) for x, y, z, q in v] for i, v in W.items()}
     return W
 
 
@@ -215,7 +215,7 @@ class Mixer:
     def __init__(self, torch, F, dev, Fixer, wh, size, W, external=None, span=False):
         self.torch, self.F, self.dev, self.W, self.external, self.n = torch, F, dev, W, external, 0
         ow, oh = size; self.hw = (oh, ow); self.px = oh / wh[1]
-        self.rt = NS(torch=torch, F=F, device=dev, lw=torch.tensor([.2126, .7152, .0722], device=dev))      # BT.709, as above
+        self.rt = NS(torch=torch, F=F, device=dev, lw=torch.tensor([.2126, .7152, .0722], device=dev))
         self.fix = Fixer(self.rt, wh[1], (oh, ow), 0)
         self.yy, self.xx = torch.meshgrid(torch.arange(oh, device=dev) + .5, torch.arange(ow, device=dev) + .5, indexing="ij")
         self.sp = None
@@ -330,7 +330,7 @@ def blend(a, W, runs, parts, wh, size, fps, patches=(), cuts=()):
     with torch.inference_mode():
         for (s, e), out in zip(runs, parts):
             sig = signature(a, W, s, e, patches); ok = out.with_suffix(".sig")
-            if out.exists() and ok.exists() and ok.read_text() == sig and U.packets(out) == e - s: done += e - s; t0 = time.time(); tot -= done; done = 0; continue   # resume
+            if out.exists() and ok.exists() and ok.read_text() == sig and U.packets(out) == e - s: done += e - s; t0 = time.time(); tot -= done; done = 0; continue
             fix = H.Fixer(rt, wh[1], (oh, ow), 0); src = H.Reader(a.source, s, e - s, wh, torch); ext = R.Reader(a.external, s, e - s, size, torch) if a.external else None
             c = av.open(a.rendered); v = c.streams.video[0]; v.thread_type = "AUTO"; c.seek(round(Fraction(s) / fps / v.time_base), stream=v)
             o = av.open(str(out), "w"); st = o.add_stream("libx264", rate=fps); st.width, st.height, st.pix_fmt = ow, oh, "yuv420p10le"
@@ -341,7 +341,7 @@ def blend(a, W, runs, parts, wh, size, fps, patches=(), cuts=()):
                 if i < s: continue
                 if i >= e: break
                 assert i == s + n; S = src.get(); Z = ext.get() if ext else None; fs = W.get(i); cr, cs = f.color_range, f.colorspace
-                y0 = f.to_ndarray() if fs or patches else None; y = patched(patches, i, y0, cuts, fps) if patches else None
+                y0 = f.to_ndarray() if fs or patches else None; y = patched(patches, i, y0, cuts) if patches else None
                 if y is not None: f = av.VideoFrame.from_ndarray(y, format="yuv420p10le"); f.color_range, f.colorspace = cr, cs; f.pts = None
                 else: y = y0
                 if fs:
@@ -350,7 +350,7 @@ def blend(a, W, runs, parts, wh, size, fps, patches=(), cuts=()):
                     if ext: x = fix.external(Z.to(dev).permute(2, 0, 1).float() / 127.5 - 1, x)
                     zf = ffile.get(i) if ffile else None
                     if zf is not None: x = fix.tone(torch.from_numpy(zf).to(dev).permute(2, 0, 1).float() / 127.5 - 1, x, 1.)
-                    elif a.span: x = fix.tone(sp(S), x, 1.)               # source colours and brightness
+                    elif a.span: x = fix.tone(sp(S), x, 1.)
                     x = x.clamp(-1, 1) / 2 + .5; m = torch.zeros((oh, ow), device=dev)
                     for cx, cy, h, q in fs:
                         d = torch.sqrt(((xx - cx * px) ** 2 + (yy - cy * px) ** 2)) / (h * px)
@@ -390,7 +390,7 @@ def main():
     if a.patches: a.plan = str(Path(a.patches) / "plan.json")
     skip = external_frames(a.plan); reuse = a.reuse and (a.reuse[0], external_frames(a.reuse[1]))
     work = HERE / "full_run" / ("ff_" + hashlib.sha1((U.source_key(a.source) + U.source_key(a.rendered) + str(a.patches or '')).encode()).hexdigest()[:10]); work.mkdir(parents=True, exist_ok=True)
-    e0, e1 = max(x for x in edges if x <= n0), min(x for x in edges if x >= n1)          # whole shots
+    e0, e1 = max(x for x in edges if x <= n0), min(x for x in edges if x >= n1)
     if a.faces_done and (a.swap or a.add or patches):          # only the --swap / --add / patched frames change: detect in their shots only
         sp = []; rg = [tuple(int(v) for v in r.split("-")) for r in a.swap.split(",") if r] + [(p, q2) for p, _, q2, _ in patches]
         rg += [(int(float(p.split(":")[0])), int(float(p.split("/")[-1].split(":")[0])) + 1) for p in filter(None, a.add.split(";"))]
@@ -401,7 +401,7 @@ def main():
         idx = [i for d in parts for i in d[0]]; faces = [f for d in parts for f in d[1]]; th = np.concatenate([np.asarray(d[2]) for d in parts])
     else: idx, faces, th = scan_dense(a.source, total, skip, e0, e1, work, reuse, None if a.no_pose else True)
     E = [x for x in edges if e0 <= x <= e1]
-    with av.open(a.source) as c: wc = c.streams.video[0].width   # faces are found on the stored frame: x to display pixels, as in segment_weights
+    with av.open(a.source) as c: wc = c.streams.video[0].width
     r = wh[0] / wc; tr = track(idx, faces, th, E, wc); ia = np.array(idx); tl = tilted(idx, faces, tr, wh=(wc, wh[1]))
     if r != 1:
         tl = to_display(tl, wh[0], wc); tr = [(k0, P * np.array([r, 1, 1]), *q2) for k0, P, *q2 in tr]

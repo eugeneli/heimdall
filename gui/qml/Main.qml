@@ -81,7 +81,7 @@ Window {
     }
 
     // ------------------------------------------------------------ nothing open yet
-    Image { visible: !App.isOpen; anchors { fill: parent; topMargin: head.height + 1 } source: "../icons/bridge.png"; fillMode: Image.PreserveAspectCrop; smooth: true }   // the Bifrost
+    Image { visible: !App.isOpen; anchors { fill: parent; topMargin: head.height + 1 } source: "../icons/bridge.png"; fillMode: Image.PreserveAspectCrop; smooth: true }
     Column {
         visible: !App.isOpen; anchors.centerIn: parent; spacing: 16
         Label { text: "Open a video to start"; font.pixelSize: 20; font.weight: Font.DemiBold; anchors.horizontalCenter: parent.horizontalCenter }

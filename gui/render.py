@@ -40,7 +40,7 @@ class Render(QObject):
         """[first, end) of the video that this render is of"""
         s, n = self.spec(), self.app.info["frames"]; a = s.get("start", 0); return a, min(n, a + s["frames"]) if s.get("frames") else n
 
-    def _shelve(self, lo, hi):
+    def _shelve(self):
         """a new render begins: the finished one can still be watched, but fixes go into the new one only"""
         s = self.spec(); L = self.app.project.setdefault("older", [])
         if s.get("finished") and Path(s["out"]).exists(): L[:] = [x for x in L if x["out"] != s["out"]] + [s]
@@ -77,7 +77,7 @@ class Render(QObject):
             if free < n: a.notice("engine", f"Not enough space on {os.path.splitdrive(str(Path(d).resolve()))[0]} (needs up to {n:.0f} GB, {free:.0f} GB free)."); return
         e = a.value("ai_size"); real = any(m.get("full") and [m["w"], m["h"]] == e for m in a.learned())
         lo, hi = a.part(); part = dict(start=lo, frames=hi - lo) if hi - lo < a.info["frames"] else {}
-        self._shelve(lo, hi); sec = (hi - lo) * a.speed(e, a.skips())[0] / 1000
+        self._shelve(); sec = (hi - lo) * a.speed(e, a.skips())[0] / 1000
         ahead = round(min(.25, max(.02, 60 / (60 + sec))), 3)                  # the bar's share for what comes before the first frame (about a minute)
         a.project["render"] = dict(part, ahead=ahead, id=f"{int(time.time())}", file=a.src, out=str(out), size=e, source=list(a.source()), settings=st, tested=real, label="Full render, " + a._label(e), asked=a._signature())
         (self.dir / "render_status.json").unlink(missing_ok=True); a.dismiss("fixes"); a.fixer.begin_render(st["output"], lo, hi); a.save(); self.resume()
@@ -90,9 +90,9 @@ class Render(QObject):
 
     def _launch(self):
         a = self.app
-        if a.engine: a.unload()                                              # one job on the GPU at a time
+        if a.engine: a.unload()
         if a.old_engine and a.old_engine.p.poll() is None:
-            if time.time() - a.unloaded > 20: a.old_engine.close(now=True)        # it doesn't react
+            if time.time() - a.unloaded > 20: a.old_engine.close(now=True)
             return
         s = dict(self.spec(), live="" if not self.dir else "Local\\upscaler_live_" + lock_name(self.dir)[-16:], memory_gb=S.hard_cap(a.gpu["name"], a.gpu["total"], a.limit()), learned=a.learned(), fixes=a.fixer.for_render(self.spec()["settings"]["output"], *self.stretch()))
         from app import Process, write_json
@@ -193,7 +193,7 @@ class Render(QObject):
         elif self.state in ("running", "pausing"):
             self.st = self._read() or self.st; gone = self.p.p.poll() is not None if self.p else not alive(self.dir)
             self._learn()
-            if self.st.get("work"): self.spec()["work"] = self.st["work"]      # known from now on, also while the next start gets ready
+            if self.st.get("work"): self.spec()["work"] = self.st["work"]
             if gone:
                 self.st = self._read() or self.st; e = self.st.get("state"); was = self.state; self.p = None; self._live_off()
                 if e == "done": self._finished(True)
@@ -202,12 +202,12 @@ class Render(QObject):
                     if e == "failed": a.notice("engine", self.st.get("text") or "The render stopped.")
                     elif e != "paused" and was != "pausing": a.notice("engine", "The render stopped. Resume to continue.")
                 a.settingsChanged.emit()
-            elif self.state == "pausing" and time.time() - self.asked > 40 and self.p: self.p.close(now=True)      # it doesn't react: only the last part is lost
+            elif self.state == "pausing" and time.time() - self.asked > 40 and self.p: self.p.close(now=True)
             for k, t in dict(no_span="SPAN model missing: small faces are only enlarged.", no_pose="The model that finds hidden faces is missing, so some small faces may be missed.").items():
                 if self.st.get("note") == k and not self.spec().get("noted"): self.spec()["noted"] = True; a.notice("note", t)
         self._look(self.hold != (self.st.get("stage") == "fixing" and self.busy())); self._want()
         if not self.busy(): self.poll.stop()
-        if self.showing() != self.was_live: self.was_live = self.showing(); self.liveChanged.emit()      # the window changes its layout
+        if self.showing() != self.was_live: self.was_live = self.showing(); self.liveChanged.emit()
         self.changed.emit(); self._left()
 
     def _learn(self):
@@ -267,13 +267,13 @@ class Render(QObject):
     def _tick(self):
         if not self.showing() or not self._visible():
             if self.ring: self.ring.want(False)
-            self.held = None; return                                          # _poll starts it again
+            self.held = None; return
         if self.held is None and (x := self.ring.take()):
             f, w, h, d = x; im = QImage(d, w, h, w * 4, QImage.Format.Format_RGBA8888_Premultiplied).copy(); self.held = (f, im, time.time())
         wait = self.ring.waiting(); fps = self.st.get("fps") or 12.0
         if self.held and (self.app.player.follow(self.held[0], self.held[1]) or time.time() - self.held[2] > 1.0):
             if self.frame < 0: self.frame = self.held[0]; self.liveChanged.emit()
-            self.frame = self.held[0]; self.held = None; self.tick.start(int(1000 / max(5.0, fps * (1 + .12 * (wait - 5))))); return      # the AI gives 8 frames at a time: spread them evenly
+            self.frame = self.held[0]; self.held = None; self.tick.start(int(1000 / max(5.0, fps * (1 + .12 * (wait - 5))))); return      # the model gives 8 frames at a time: spread them evenly
         self.tick.start(8 if self.held else 25)
 
     @Slot(bool)

@@ -62,8 +62,7 @@ def _engine_run(rt, FC, u8, esize, piece, ov, warm, sink):
     eng.release(keep_kv=False); del eng
 
 
-MAX_PX = 0.8                                 # upright engine pixels <= this x the main engine's (VRAM gate: a head that moves
-                                             # across the frame makes a wide crop; a 608x414 crop -> 10.30 GB)
+MAX_PX = 0.8                                 # upright engine pixels <= this x the main engine's (a head that moves across the frame makes a wide crop)
 
 
 def build(rt, FC, tilted, reader, A, B, cuts, wh, size, piece, ov, warm, say=print, main_px=1472 * 828, max_px=130, zero_max=0.25):
@@ -88,7 +87,7 @@ def build(rt, FC, tilted, reader, A, B, cuts, wh, size, piece, ov, warm, say=pri
     for t in kept:
         f0, f1, z, _, crop, path = t[:6]; tilt = t[6] if len(t) > 6 else None
         if tilt is None: continue
-        if z > max_px or (len(t) > 7 and t[7] >= zero_max):           # 2026-12-18: big faces render fine tilted; so do mild tilts
+        if z > max_px or (len(t) > 7 and t[7] >= zero_max):           # big faces and mild tilts render fine as they are
             say(f"  upright: skip [{f0}, {f1}) ~{z} px" + (f", unturned pass found it in {t[7]:.0%}" if len(t) > 7 else "")); continue
         c0 = max([c for c in cuts if c <= f0] + [A]); c1 = min([c for c in cuts if c > f1] + [B])    # never past a cut
         a0, a1 = max(c0, f0 - FADE), min(c1, f1 + 1 + FADE)

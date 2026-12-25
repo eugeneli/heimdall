@@ -4,7 +4,7 @@ them in before its only encode) and, as a program of its own, for a finished fil
   python -I -X utf8 gui/fixes.py JOB.json         JSON lines on stdout: progress {done, total}, done {out}, failed {text}
 
 A fix is a folder: fix.json (frames [lo, hi), box per frame in output pixels, region, fades) and raw_<version>.mp4, that region of every
-frame in the approved version, nearly lossless. Nothing is ever generated a second time. When a fix goes into a video, the pixels it
+frame in the approved version, nearly lossless. When a fix goes into a video, the pixels it
 replaces are kept in before_<first>_<end>.mp4 (new_* until that video is accepted): undoing puts them back (raw_current.mp4, what the
 comparison showed, is the fallback). No torch at the top: the window's helpers import this too.
 """
@@ -219,7 +219,7 @@ def main(job):
     try:
         old = Path(J["rendered"]); need = old.stat().st_size * 2.1
         if shutil.disk_usage(out.parent).free < need: raise OSError(f"not enough disk space: {need / 2 ** 30:.0f} GB are needed next to the video")
-        for p in J["patches"]: accept(p["folder"], False)                      # of an earlier try
+        for p in J["patches"]: accept(p["folder"], False)
         n = U.packets(old); made = splice(old, a, [Patch(**p) for p in J["patches"]], J.get("first", 0), J["crf"], J["preset"], tick); send("progress", done=1, total=1)
         info, scan = U.probe(J["source"]), U.scan(J["source"], Path(J["folder"]))
         mode = U.add_audio(J["source"], a, b, scan["t0"] + J.get("first", 0) / float(info["fps"]), n / float(info["fps"]))          # the same sound again: copied, or encoded the same way

@@ -1,7 +1,7 @@
 """Pose trigger for the hybrid upscaler: finds heads the Windows face detector misses (tiny people in wide shots, faces
 under hair, behind a leg, turned away a little) with a person-keypoint model (torchvision Keypoint R-CNN, BSD, weights
-in the torch hub cache, 226 MB). Every EVERY-th frame; one GPU pass of its own (~15 min per movie, 1.5 GB), run BEFORE
-the render, never next to it.
+in the torch hub cache, 226 MB). Every EVERY-th frame; one GPU pass of its own (~15 min per movie, 1.5 GB), run before
+the render.
 
   python -I hybrid_pose.py SOURCE OUT.json [--start A --end B]
 
@@ -23,9 +23,9 @@ def run(src, a=0, b=None, out=None):
     import av, numpy as np, torch, torchvision
     sys.path.insert(0, str(HERE)); import recavsr_util as U
     M = torchvision.models.detection.keypointrcnn_resnet50_fpn(weights="DEFAULT").eval().cuda()
-    M.rpn._pre_nms_top_n["testing"] = M.rpn._post_nms_top_n["testing"] = 300   # + fp16: 24% faster, all small heads kept (2026-12-16)
-    M.roi_heads.score_thresh, M.roi_heads.detections_per_img = SCORE, 16        # keypoint head only on boxes we keep: same heads,
-    M.backbone.to(memory_format=torch.channels_last)                            # with channels_last 42 -> 32 ms/frame (2026-12-16)
+    M.rpn._pre_nms_top_n["testing"] = M.rpn._post_nms_top_n["testing"] = 300   # with fp16: 24% faster, all small heads kept
+    M.roi_heads.score_thresh, M.roi_heads.detections_per_img = SCORE, 16        # keypoint head only on the boxes that are kept
+    M.backbone.to(memory_format=torch.channels_last)
     c = av.open(str(src)); v = c.streams.video[0]; v.thread_type = "AUTO"; fps = float(U.snap_fps(v))
     a0, a = a, (a + EVERY - 1) // EVERY * EVERY
     first = U.first_pts(src)
@@ -45,7 +45,7 @@ def run(src, a=0, b=None, out=None):
             if r: H[i] = r
         buf.clear()
     for f in it:
-        i = round(float((f.pts - first) * v.time_base) * fps)   # frame ordinal also when the stream starts after 0
+        i = round(float((f.pts - first) * v.time_base) * fps)
         if i < a or i % EVERY: continue
         if b is not None and i >= b: break
         buf.append((i, f.to_ndarray(format="rgb24")))

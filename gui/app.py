@@ -69,7 +69,7 @@ def read_gpu():
     L, want = cards(), os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")[0].strip()
     if not L: return dict(name="", total=0, free=0)
     g = next((c for c in L if want.startswith("GPU-") and c["uuid"].startswith(want)), None)
-    if want.isdigit() and int(want) < len(L): os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"; g = L[int(want)]      # (the driver's own order)
+    if want.isdigit() and int(want) < len(L): os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"; g = L[int(want)]
     if g is None:
         g = max(L, key=lambda c: (c["cc"], c["total"]))
         if len(L) > 1 or want: os.environ["CUDA_VISIBLE_DEVICES"] = g["uuid"]
@@ -111,7 +111,7 @@ class Process(QObject):
                 except ValueError: continue
                 self.message.emit(self, m)
             code = self.p.wait(); self.end(); self.message.emit(self, dict(event="ended", code=code))
-        except RuntimeError: pass                        # the window has gone already
+        except RuntimeError: pass
 
     def end(self):
         """nothing of it stays: no children, no open log"""
@@ -279,7 +279,7 @@ class App(QObject):
         d = self.project_dir(self.path); d.mkdir(parents=True, exist_ok=True); self.kind = {**read_json(d / "source.json", {}), **k}; self.kind = {a: b for a, b in self.kind.items() if b is not None}; write_json(d / "source.json", self.kind)
 
     def _gap_text(self):
-        if self.kind.get("fields") and not self.kind.get("holes") and not self.kind.get("damaged"): return ""       # nothing is missing or changed
+        if self.kind.get("fields") and not self.kind.get("holes") and not self.kind.get("damaged"): return ""
         if self.kind.get("even"): return f"Uneven frame rate: evened out to {float(Fraction(self.kind['grid']['fps'])):.4g} fps."
         n = self.kind.get("holes") or 0; return (f"{n} missing frame{'s' * (n != 1)}" + " and " * bool(self.kind.get("damaged")) if n else "") + (("damaged" if n else "Damaged") + " frames" if self.kind.get("damaged") else "") + ": the one before is shown there, so the sound stays in sync."
 
@@ -305,7 +305,7 @@ class App(QObject):
         self.close_video(); self.notices.clear()
         self.path, self.src, self.mode, self.info, self.dir = path, src, mode, info, d; self.kind = read_json(self.project_dir(path) / "source.json", {}); self.dir.mkdir(parents=True, exist_ok=True)
         f = self.dir / "project.json"; p = self.project = read_json(f, None); whole = p is not None
-        if not whole and f.exists(): os.replace(f, f.with_name("project_damaged.json"))        # (kept: nothing is thrown away)
+        if not whole and f.exists(): os.replace(f, f.with_name("project_damaged.json"))
         p = self.project = p or {}
         p.setdefault("version", 1); p.setdefault("settings", {}); p["source"] = dict(path=path, size=st.st_size, mtime_ns=st.st_mtime_ns)
         p["previews"] = [x for x in p.get("previews", []) if (self.dir / x["file"]).exists()]
@@ -361,7 +361,7 @@ class App(QObject):
             p = self.project if d == self.dir else read_json(d / "project.json", None)
             if not p: continue
             import render
-            if render.alive(d): return None                                  # a render is at work in there
+            if render.alive(d): return None
             r = p.get("render"); N[0] += sum(not x.get("fix") for x in p.get("previews", [])); N[1] += len(p.get("fixes", [])); N[2] += len(p.get("to_fix", [])); N[3] += bool(r and not r.get("finished"))
         return (top, N) if any(N) else None
 
@@ -392,12 +392,12 @@ class App(QObject):
         if self.old_engine:
             try: self.old_engine.p.wait(8)
             except subprocess.TimeoutExpired: pass
-            self.old_engine.close(now=True)                                  # and its children
+            self.old_engine.close(now=True)
         for _ in range(20):                                                  # helpers that were just ended still hold files for a moment
             shutil.rmtree(top, ignore_errors=True)
             if not top.exists(): break
             time.sleep(.15)
-        else: self.prefs["delete"] = [*self.prefs.get("delete", []), top.name]      # the next start tries again
+        else: self.prefs["delete"] = [*self.prefs.get("delete", []), top.name]
         self.save()
 
     def _delete_rest(self):
@@ -405,7 +405,7 @@ class App(QObject):
         L = [n for n in self.prefs.pop("delete", []) if len(n) == 12 and n.isalnum()]
         for n in L: shutil.rmtree(DATA / "projects" / n, ignore_errors=True)
         left = [n for n in L if (DATA / "projects" / n).exists()]
-        if left: self.prefs["delete"] = left                                 # still held open: next time
+        if left: self.prefs["delete"] = left
         if L: self.save()
 
     def _moved(self):
@@ -465,7 +465,7 @@ class App(QObject):
     def scan_text(self):
         return "" if self.scanned else "Looking for scene changes..." + (f" {self.cut_part:.0%}" if self.cut_part else "") if self.scan_part is None else f"Looking for faces... {self.scan_part:.0%}"
 
-    # ---- spots to check: "look here", not "this is bad"
+    # ---- spots to check
     def _find_spots(self):
         """from the first look at the file, then from the render's own closer look, plus the user's marks"""
         import bisect
@@ -557,7 +557,7 @@ class App(QObject):
         if self.notices.pop(key, None): self.noticesChanged.emit()
 
     # ============================================================ settings
-    def _tape(self): return self.mode != "off" or (self.kind.get("share") or 0) > .2          # then the setting is worth seeing
+    def _tape(self): return self.mode != "off" or (self.kind.get("share") or 0) > .2
     basicKeys = Property("QStringList", lambda s: ["ai_size", "output"] + ["deinterlace"] * s._tape() + ["small_faces", "detail", "grain", "steady", "skip"], notify=keysChanged)
     advancedKeys = Property("QStringList", lambda s: ["format", "crf", "tilted", "face_limit", "match", "deblock"] + ["deinterlace"] * (not s._tape()), notify=keysChanged)
 
@@ -582,7 +582,7 @@ class App(QObject):
     def setLimit(self, gb):
         if self.render.busy(): return
         lo, hi = S.limit_range(self.gpu["total"]); gb = min(hi, max(lo, round(gb, 1))); own = self.prefs.setdefault("limit_gb", {}); d = S.default_limit(self.gpu["name"], self.gpu["total"])
-        if abs(gb - d) < 0.15: gb = d                              # snaps to the suggested one
+        if abs(gb - d) < 0.15: gb = d
         if gb == self.limit(): return
         if gb == d: own.pop(self.gpu["name"], None)
         else: own[self.gpu["name"]] = gb
@@ -654,7 +654,7 @@ class App(QObject):
     @Slot()
     def resetSettings(self):
         if self.render.locked: return
-        if self._own_fields() and not self._deinterlace(self._auto_fields()): return      # (it said why)
+        if self._own_fields() and not self._deinterlace(self._auto_fields()): return
         self.project["settings"] = {}; self.prefs.get("limit_gb", {}).pop(self.gpu["name"], None); self._settings_moved()
 
     def _check_size(self):
@@ -761,10 +761,10 @@ class App(QObject):
         elif e in ("built", "error", "cancelled"):
             if e == "built":
                 sizes = self._built(); self.prefs["built"] = dict(state=self.kernel_state, files=m["kernels"], sizes=[x for i, x in enumerate(sizes) if x != b["key"] and x not in sizes[:i]][-40:] + [b["key"]]); self.save()
-            else: self.build_skip.add(str(b["key"])); self.engine.note("background build:", m)      # a preview tries again and says what is wrong
+            else: self.build_skip.add(str(b["key"])); self.engine.note("background build:", m)
             self.build = None; self.buildChanged.emit(); self.unload_timer.start()
             if self._build_key() in self._built() + [b["key"]] or e != "built": self.unload() if b["own"] else None
-            else: self._build()                                               # another video was opened meanwhile
+            else: self._build()
 
     buildText = Property(str, lambda s: "" if not s.build else "Optimizing for your hardware in the background..." + (f" {s.build['part']:.0%}" if s.build["part"] >= 0 else ""), notify=buildChanged)
 
@@ -895,7 +895,7 @@ class App(QObject):
             if j: self.notice("engine", f"The model stopped unexpectedly. Try again; details are in {DATA / 'engine.log'}."); self._end_job()
             self.engineChanged.emit(); return
         if self.build and m.get("id") == self.build["id"]: self._build_event(m); return
-        if j and j["build"] and m.get("id") == j["build"]:            # the build this preview waits for
+        if j and j["build"] and m.get("id") == j["build"]:
             if e == "progress" and m["stage"] == "optimizing": m["id"] = j["id"]
             else: return
         if j is None or m.get("id") != j["id"]: return
@@ -943,6 +943,6 @@ class App(QObject):
     def unload(self):
         """end the engine process: all its memory is free again"""
         self.unload_timer.stop()
-        if self.build: self.build_skip.add(str(self.build["key"])); self.build = None; self.buildChanged.emit()     # stopped by hand: not again today
+        if self.build: self.build_skip.add(str(self.build["key"])); self.build = None; self.buildChanged.emit()
         if self.engine: p, self.engine, self.loaded = self.engine, None, False; self.unloaded = time.time(); p.send(cmd="quit"); p.close(); self.old_engine = p; self.engineChanged.emit()
         if self.job: self._end_job()

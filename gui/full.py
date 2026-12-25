@@ -98,7 +98,7 @@ class Full:
         for s in self.segs:                                                # parts that are whole; anything after a gap is of no use
             L = self.chain(s); x = L[-1][1] if L else s["a"]
             for p in self.parts():
-                if s["a"] <= p[0] < s["b"] and p not in L: self.remove(p[2])       # it would overlap with what is rendered now
+                if s["a"] <= p[0] < s["b"] and p not in L: self.remove(p[2])
             if x == s["b"]: self.job.ok_file(s).write_text("{}")
             else: self.job.ok_file(s).unlink(missing_ok=True)
         self.put(work=self.work.name, total=self.B - self.A, done=self.done_frames(), prep=.1, now=True); self.checkpoint()
@@ -236,7 +236,7 @@ class Full:
                     if w.c is not None: w.finish(keep=w.k == n)
                 except BaseException as e:
                     w.err = w.err or e
-                    while fr is not None and w.q_enc.get() is not None: pass      # (None has come already: nothing follows it)
+                    while fr is not None and w.q_enc.get() is not None: pass
 
             def finish(w, keep=False):
                 """close this part and give it its name; keep: the last one of the stretch, which render_segment checks itself"""
@@ -330,7 +330,7 @@ class Full:
         if not todo: return
         if a.no_pose: [e.set() for e in self.posed]
         if not a.no_face_blend: self.H.scan_faces_ahead(a, self.info, self.scan, self.plan, self.segs, self.job, self.work, ready, lambda s: self.posed[self.group_of(s)].wait(), self.blend)
-        def heads(k):                                                      # this segment and the two the face check works on meanwhile
+        def heads(k):
             for s in todo[k:k + 3]:
                 g = self.group_of(s)
                 if not self.posed[g].is_set(): self.pose(g)
@@ -359,7 +359,7 @@ class Full:
         import av
         E = self.E; E.rt = None; self.late_fixes(); self.put(stage="joining", joined=0, done=self.B - self.A, now=True)
         out = Path(self.spec["out"]); k = 2; P = self.parts(); assert P[0][0] == self.A and P[-1][1] == self.B and all(p[1] == q[0] for p, q in zip(P, P[1:])), P
-        while out.exists(): out = Path(self.spec["out"]).with_stem(f"{Path(self.spec['out']).stem} ({k})"); k += 1       # never over another file
+        while out.exists(): out = Path(self.spec["out"]).with_stem(f"{Path(self.spec['out']).stem} ({k})"); k += 1
 
         def on(n): self.put(joined=n); self.checkpoint()
         try: mode = self.H.join(self.a, self.info, self.scan, self.A, self.B - self.A, [f for _, _, f in P], out, on)

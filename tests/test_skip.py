@@ -1,6 +1,6 @@
 """Skip frames: the setting, videos from before it existed, and which frames go through the model. No GPU, seconds:
   python -I -X utf8 tests/test_skip.py"""
-import json, os, sys, tempfile
+import os, sys, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]; TMP = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
 os.environ["UPSCALER_DATA_DIR"], os.environ["QT_QPA_PLATFORM"] = TMP.name, "offscreen"

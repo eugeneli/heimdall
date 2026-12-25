@@ -48,7 +48,7 @@ class Runtime:
                                  str(MODELS / "flashdecoder.safetensors"), str(MODELS / "prompt.safetensors"))
         self.device = self.model.device
         self.lw = torch.tensor([0.299, 0.587, 0.114], device=self.device)
-        self.k5 = torch.tensor([.5, 1, 1, 1, .5], device=self.device) / 4      # static-lock lp5 taps (built once: no sync)
+        self.k5 = torch.tensor([.5, 1, 1, 1, .5], device=self.device) / 4
         self._lz = {}
 
     def lanczos(self, n_in, n_out, a=3):
@@ -81,8 +81,7 @@ class Runtime:
 
 
 # ============================================================================================== source reader
-PTS = {}                    # video -> all its timestamps, sorted, if the caller has them: no packet scan up to the start, which takes minutes far into
-#                             a long file
+PTS = {}                    # video -> all its timestamps, sorted, if the caller has them: saves the packet scan
 
 
 class Reader:
@@ -168,7 +167,7 @@ class Store:
     def __init__(self, reader, rt, out_size, banded=False):
         self.r, self.rt, self.lr, self.g, self.s, self.n = reader, rt, {}, {}, {}, 0
         self.out_size = tuple(out_size)
-        self.banded = banded             # fused chain: S from the 6-tap band of the Lanczos matrices (not dense GEMMs)
+        self.banded = banded
         self.done = False
 
     def pull_to(self, k):
@@ -182,15 +181,15 @@ class Store:
         if self.n < k:
             raise RuntimeError(f"reader delivered {self.n} frames, {k} needed")
 
-    def lr_range(self, a, b):          # (n,H,W,3) uint8 on the GPU for the core's LQ prep: each pinned frame is uploaded
-        return self.gpu(None, a, b)     # once (async) and reused by S / static-lock / realism (no pageable stack + sync)
+    def lr_range(self, a, b):          # (n,H,W,3) uint8 on the GPU
+        return self.gpu(a, b)
 
     def _g(self, i):
         if i not in self.g:
             self.g[i] = self.lr[i].to(self.rt.device, non_blocking=True)
         return self.g[i]
 
-    def gpu(self, d, a, b, keep=True):  # (n,H,W,3) uint8 LR on the GPU (d kept for call compatibility; always the LR)
+    def gpu(self, a, b, keep=True):  # (n,H,W,3) uint8 LR on the GPU
         if not keep:                    # one-off reads (sl_median's 256-frame calibration) must not fill the cache
             dev = self.rt.device
             return self.rt.torch.stack([self.g[i] if i in self.g else self.lr[i].to(dev, non_blocking=True)
@@ -201,7 +200,7 @@ class Store:
         """S frames, computed once each on the GPU and kept as uint8 until the last stage (realism) consumed them."""
         miss = [i for i in range(a, b) if i not in self.s]
         if miss:
-            x = self.gpu(None, miss[0], miss[-1] + 1)
+            x = self.gpu(miss[0], miss[-1] + 1)
             if self.banded:
                 rt, (H, W) = self.rt, self.out_size
                 y = rt.FP.lanczos_u8(x, rt.lanczos(x.shape[1], H), rt.lanczos(x.shape[2], W))
@@ -234,7 +233,7 @@ class ShotLR:
         self.store, self.base = store, base
 
     def gpu(self, a, b):
-        return self.store.gpu(self.store.lr, self.base + a, self.base + b)
+        return self.store.gpu(self.base + a, self.base + b)
 
 
 # ============================================================================================== writer
@@ -278,7 +277,7 @@ class Writer:
         s = self.c.add_stream("libsvtav1" if codec == "av1" else "libx264", rate=fps)
         s.width, s.height, s.pix_fmt = w, h, pix_fmt
         # PyAV opens the stream with thread_type SLICE, which makes libx264 cut each frame into 15 slices on 15 threads
-        # (seen in the SEI): frame threading (x264's own default) is ~30% less encode time
+        # frames into 15 slices on 15 threads: frame threading (x264's own default) is ~30% less encode time
         s.options = {"crf": str(crf), "preset": preset,
                      "x264-params": "bframes=0:colorprim=bt709:transfer=bt709:colormatrix=bt709:sliced-threads=0"}
         cc = s.codec_context
@@ -410,10 +409,10 @@ class _GraphFn:
             global _SL_POOL
             if _SL_POOL is None:
                 _SL_POOL = t.cuda.graph_pool_handle()   # one pool for every shot's graphs: no growth per shot
-                global _SL_KEEP                         # a tiny graph that never dies keeps the pool's use count > 0: when
-                _SL_KEEP = (t.cuda.CUDAGraph(), t.zeros(1, device=xs[0].device))   # a shot's graphs were freed (close())
-                with t.cuda.graph(_SL_KEEP[0], pool=_SL_POOL, capture_error_mode="thread_local"):   # before the next shot
-                    _SL_KEEP = _SL_KEEP + (_SL_KEEP[1] + 1,)   # captured, PyTorch asserted use_count > 0
+                global _SL_KEEP                         # a tiny graph that never dies: once all graphs of a shot are freed, PyTorch refuses to capture into the pool again
+                _SL_KEEP = (t.cuda.CUDAGraph(), t.zeros(1, device=xs[0].device))
+                with t.cuda.graph(_SL_KEEP[0], pool=_SL_POOL, capture_error_mode="thread_local"):
+                    _SL_KEEP = _SL_KEEP + (_SL_KEEP[1] + 1,)
             with t.cuda.graph(self.g, pool=_SL_POOL, capture_error_mode="thread_local"):   # the writer thread uses the GPU too
                 self.out = self.fn(*self.st)
         else:
@@ -540,7 +539,7 @@ class StaticLock:
             self.sum -= self.buf[self.ss]; self.ss += 1
         for i in range(s, e): self._y(i)
         Ys = self.yring[s % SL_W:s % SL_W + SL_W]
-        soft, r = self.g_fil(self.ring, self._y(t)[1], self._any_moving(s, e), Ys, self._y(t)[0])      # ring = L4 of frames s..e-1
+        soft, r = self.g_fil(self.ring, self._y(t)[1], self._any_moving(s, e), Ys, self._y(t)[0])
         return self.FP.sl_apply(o, self.sum, soft, r, SL_W, SL_GAIN, self.cover_px)
 
     def _drain(self):
@@ -560,7 +559,7 @@ class StaticLock:
     def close(self):
         assert self.got == self.N and self.t == self.N, f"static-lock got {self.got} emitted {self.t}, expected {self.N}"
         self.buf.clear(); self.sum = self.ring = self.cnt = self.yring = None
-        self.g_mov = self.g_fil = None             # free the graphs (their buffers go back to the shared pool)
+        self.g_mov = self.g_fil = None
         return float(self.cover_px) / (self.buf_hw or 1)
 
 
@@ -601,7 +600,7 @@ class Post:
             s0, s1 = self.shots[self.k]
             lo = s0 - self.a
             hi = lo + min(s1 - s0, 256)
-            self.store.pull_to(hi)                       # per-shot calibration: independent of how jobs are segmented
+            self.store.pull_to(hi)
             self.sl = StaticLock(self.rt, self._after_u8, ShotLR(self.store, lo), s1 - s0,
                                  sl_median(self.rt, self.store, lo, hi))
             self.sl_shots += 1
@@ -635,7 +634,7 @@ class Post:
             if self.mc_on:                  # --mc-lock: halo clamp + anchor now, MC-StaticLock on the 10-bit luma, then grain
                 O = torch.empty((H, W, 3), device=f.device, dtype=torch.float16)
                 self.FP.realism_pre(f, self.store.s_frame(self.o), self.store._g(self.o), O, self.clip, HALO, self.args.chroma_anchor, KR, KB)
-                lr = self.store.gpu(None, self.o, self.o + 1)
+                lr = self.store.gpu(self.o, self.o + 1)
                 if self.mc is None:
                     self.mc = self._MC.MCCore(lr.shape[1], lr.shape[2], H, W, self._mc_out)
                 self.mc.push((lr.float() @ self.rt.lw)[0], (O.float() @ self.mc_w).mul_(876).add_(64), (O, self.o))
@@ -683,6 +682,6 @@ def sl_median(rt, store, lo, hi):
     torch, F = rt.torch, rt.F
     sub = []
     for a in range(lo, hi - 1, 64):
-        Y = (store.gpu(store.lr, a, min(a + 65, hi), keep=False).float() @ rt.lw)[:, None]
+        Y = (store.gpu(a, min(a + 65, hi), keep=False).float() @ rt.lw)[:, None]
         sub.append(_sl_pool(Y[1:] - Y[:-1], 4, F).abs()[:, :, ::4, ::4].flatten().cpu())
     return float(torch.cat(sub).median()) if sub else 0.0

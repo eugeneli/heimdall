@@ -105,7 +105,7 @@ class Fixer(QObject):
         return self.app.project.setdefault("compared", [])
 
     def _keep(self, m):
-        for x in [x for x in self.kept if m["lo"] <= x["lo"] and x["hi"] <= m["hi"]]: self.kept.remove(x); self._drop(x["id"])      # (nobody could reach them any more)
+        for x in [x for x in self.kept if m["lo"] <= x["lo"] and x["hi"] <= m["hi"]]: self.kept.remove(x); self._drop(x["id"])
         self.kept.append(dict({k: m[k] for k in ("id", "lo", "hi", "versions", "aspect", "already", "asked")}, out=list(m["asked"]["output"]), version="current", applied=False, undo=False)); self.app.save()
 
     def folder(self, id): return self.app.dir / "fixes" / id
@@ -222,7 +222,7 @@ class Fixer(QObject):
         if p is not self.helper: return
         e = m["event"]
         if e == "ended":
-            self.helper = None                                                 # (needed again only if the box is moved)
+            self.helper = None
             if self.state != "draw": return
         if e == "faces" and m["frame"] == self.app.player.target: self.faces = m["faces"]
         elif e == "path" and m["id"] == self.clicks: self.path, self.lost, self.waiting = m["path"], m["lost"], False
@@ -259,7 +259,7 @@ class Fixer(QObject):
         if self.state != "draw" or self.waiting or not (self.whole_ or self.path) or a.job: return
         self.state = "make"; a.player.pause(); self.changed.emit(); b = self._base()
         if b: self._send(b)
-        else: a._preview(self.lo, self.hi - self.lo, self._shown, self._asked())                     # nothing to compare with yet
+        else: a._preview(self.lo, self.hi - self.lo, self._shown, self._asked())
 
     def _shown(self, ok):
         """the preview this fix needs is ready, or not"""

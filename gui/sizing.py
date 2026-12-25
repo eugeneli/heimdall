@@ -94,7 +94,7 @@ def peak_gb(w, h, limit, learned=(), src=None, skip=False):
 
 
 def default_limit(card, total_gb):
-    """where the slider starts: the most GPU memory the AI may need on this card"""
+    """where the slider starts: the most GPU memory the model may use on this card"""
     return round(total_gb - min(WINDOWS_MAX, max(WINDOWS_MIN, WINDOWS_SHARE * total_gb)) - spare(card), 1)
 
 

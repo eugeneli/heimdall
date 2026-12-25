@@ -1,4 +1,4 @@
-"""Camera motion per shot (2026-12-18, for --mc-lock auto): median global shift between neighbouring frames, from phase
+"""Camera motion per shot (for --mc-lock auto): median global shift between neighbouring frames, from phase
 correlation on quarter-size luma, in source pixels per frame. MC-StaticLock pays off on drifting/panning shots; on still
 (tripod) shots StaticLock already holds the background, so auto mode leaves MC off there. ~2 ms per frame on the CPU.
 Handheld shots drift a median 0.4-1.7 px/frame; a tripod shot reads < ~0.15 (phase-correlation noise)."""

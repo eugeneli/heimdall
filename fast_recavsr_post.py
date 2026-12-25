@@ -250,10 +250,8 @@ def _real_yuv_kernel(F, S, MM, NZ, OUT, CLIP, H, W, h, w, sh, sw, halo, anchor, 
 
 @triton.jit
 def _real_pre_kernel(F, S, MM, O, CLIP, H, W, h, w, sh, sw, halo, anchor, kr, kg, kb, BY: tl.constexpr, BX: tl.constexpr):
-    """--mc-lock first half (2026-12-18): halo clamp + chroma anchor only, RGB 0..1 as fp16 into O (H,W,3); the grain
-    and the I420 write follow in _grain_yuv_kernel once MC-StaticLock has steadied the luma. Same quads/maths as:
-    One program = BY x BX 2x2 quads. F (H,W,3) u8 frame, S (3,H,W) u8 anchor, MM (2,h,w,3) LR min/max, NZ (H,W)
-    fp32 grain noise. OUT = I420 planes (1.5H, W): Y, then U (H/2,W/2), then V."""
+    """--mc-lock first half: halo clamp + chroma anchor only, RGB 0..1 as fp16 into O (H,W,3); the grain
+    and the I420 write follow in _grain_yuv_kernel once MC-StaticLock has steadied the luma. Quads, maths and arguments as in _real_yuv_kernel."""
     qy = tl.program_id(1) * BY + tl.arange(0, BY)
     qx = tl.program_id(0) * BX + tl.arange(0, BX)
     mq = (qy < H // 2)[:, None] & (qx < W // 2)[None, :]
@@ -475,7 +473,7 @@ def _lzf_v_kernel(T, ST, WT, OUT, h, H, W, K: tl.constexpr, BY: tl.constexpr, BX
 
 def lanczos_f32(x, mh, mw, BY=8, BX=128):
     """(n,c,h,w) float -> (n,c,H,W) fp32 = mh @ (x @ mw^T) on the bands only (Runtime.resize without the dense GEMMs:
-    ~6 taps instead of 828/1472; same weights, fp32 sums in another order). 2026-12-16."""
+    ~6 taps instead of 828/1472; same weights, fp32 sums in another order)."""
     n, c, h, w = x.shape
     H, W = mh.shape[0], mw.shape[0]
     sw, ww, kw_ = band(mw)

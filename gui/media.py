@@ -202,7 +202,7 @@ class Sound:
     def seconds(self):
         with self.lock:
             if not self.h or self.over: return None
-            m = _MMTime(2); ctypes.windll.winmm.waveOutGetPosition(self.h, ctypes.byref(m), ctypes.sizeof(m))   # TIME_SAMPLES
+            m = _MMTime(2); ctypes.windll.winmm.waveOutGetPosition(self.h, ctypes.byref(m), ctypes.sizeof(m))
             return m.val / self.RATE if m.type == 2 and m.val else None
 
     def close(self):

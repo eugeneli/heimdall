@@ -76,7 +76,7 @@ def scan_faces(src, scan, cache, on=None):
         for l in old.read_text().split("\n"):
             try: have.append(json.loads(l))
             except ValueError: break
-    W = sorted(want); have = [x for k, x in enumerate(have) if x["idx"] == W[100 * k:100 * k + 100]]; B = len(have)      # (complete and in order)
+    W = sorted(want); have = [x for k, x in enumerate(have) if x["idx"] == W[100 * k:100 * k + 100]]; B = len(have)
     while have and [x["idx"] for x in have] != [W[100 * k:100 * k + 100] for k in range(len(have))]: have.pop(); B = len(have)
     old.write_text("".join(json.dumps(x) + "\n" for x in have)); idx, faces, th = ([z for x in have for z in x[k]] for k in ("idx", "faces", "thumb"))
     if on and idx: on(list(idx), list(faces), len(W))
@@ -87,7 +87,7 @@ def scan_faces(src, scan, cache, on=None):
         while len(fut) > keep or (fut and fut[0][0].done()):
             z, ix, t = fut.pop(0); r = z.result(); idx.extend(ix); faces.extend(r); th.extend(t)
             with open(old, "a") as f: f.write(json.dumps(dict(idx=ix, faces=r, thumb=t)) + "\n")
-    if first > 2000:                                                # go on from there
+    if first > 2000:
         import deinterlace; pts = sorted(p.pts for p in deinterlace.shown(c, v)); go = pts[first]; i = first - 1; it = deinterlace.frames_at(c, v, pts[first - 30], go)
     else: go, it = None, c.decode(v)
     with ThreadPoolExecutor(5) as ex:
