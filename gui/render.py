@@ -281,6 +281,9 @@ class Render(QObject):
     def _live_off(self):
         self.tick.stop(); self.held = None; self.frame = -1
         if self.ring: self.ring.want(False)
+        if MAC and self.ring:                                                  # (the memory stays until somebody says it can go)
+            self.ring.close(); self.ring = None
+            if not alive(self.dir): PM.forget_memory("Local\\upscaler_live_" + lock_name(self.dir)[-16:])
         self.app.player.follow_stop()
 
     def _tick(self):

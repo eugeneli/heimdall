@@ -196,6 +196,8 @@ class Full:
         a.worker = str(run / "jobs.json"); a.face_dir = None if a.no_face_blend else run
         cuts = self.scan["cuts"]; self.clock.clear(); self.put(stage="upscaling" if A1 == x else "catching_up", prep=.85, now=True)
 
+        if MAC: self.began = getattr(self, "began", None) or time.time()
+
         def median(rt, store, lo, hi):
             """steadiness threshold of a shot: from its first frames, also when we start later"""
             k = max([s["a"]] + [c for c in cuts if c <= A1 + lo])
@@ -322,6 +324,7 @@ class Full:
         t = self.E.torch; k = self.clock
         if len(k) < 300: return
         s, e = k[len(k) // 4], k[-1]; ms = 1000 * (e - s) / (len(k) - 1 - len(k) // 4)
+        if MAC: ms = 1000 * (e - self.began) / self.fresh                       # (two pieces at a time: the second one's frames come all at once)
         self.put(measured=dict(run=self.spec["id"], gpu=t.cuda.get_device_name(), size=self.spec["size"], src=self.spec["source"], peak_gb=round(max(t.cuda.max_memory_reserved() / 2 ** 30, self.status.get("stats", {}).get("peak_gb", 0)), 2),
                                ms_per_frame=round(ms, 1), frames=self.fresh, resident=self.a.resident, skip=self.a.skip_frames), now=True)
 
@@ -410,7 +413,8 @@ class Full:
 if __name__ == "__main__":
     D = Path(sys.argv[2])
     if MAC:
-        if mine := PM.lock(PM.render_lock(D)): Full(D).run()                   # not free: one is running already
+        if mine := PM.lock(PM.render_lock(D), 1):                             # not free: one is running already
+            F = Full(D); F.run(); PM.forget_memory(F.spec.get("live") or "")
         sys.stderr.flush(); os._exit(0)
     K = ctypes.WinDLL("kernel32", use_last_error=True); K.CreateMutexW.restype = ctypes.c_void_p
     mutex = K.CreateMutexW(None, 1, lock_name(D))

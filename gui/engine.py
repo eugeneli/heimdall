@@ -130,17 +130,22 @@ class Engine:
             while p.poll() is None: self.check(); time.sleep(.05)
         except Cancelled: p.kill(); p.wait(); raise
 
-    WHOLE = 1000                                   # frames: a longer shot is only searched for faces around the preview
+    WHOLE = 300                                    # frames: a longer shot is only searched for faces around the preview
 
     def shot_faces(self, src, n, a, b, s, cuts, plan, width, small, work, run):
-        """Mac: faces are tracked over the whole shot (a long one: 200 frames around the preview), as in the full render: a face found later is
+        """Mac: faces are tracked over the whole shot (a long one: 100 frames around the preview, at least 50; 25 are too few), as in the full render: a face found later is
         followed back, one that is there already keeps its track. Returns (weights, [first, end) of the shot that was looked at)"""
-        import numpy as np, recavsr_util as U
-        self.say("faces"); FX = self.FX; e = min([c for c in cuts if c >= b] + [n]); lo, hi = s, e; skip = np.zeros(n, bool)
-        if e - s > self.WHOLE: lo, hi = max(s, (a - 200) // 250 * 250), min(e, -(-(b + 200) // 250) * 250)      # (steps of 250: the next preview nearby finds it done)
+        import numpy as np, recavsr_util as U; from concurrent.futures import ThreadPoolExecutor
+        self.say("faces"); FX = self.FX; e = min([c for c in cuts if c >= b] + [n]); skip = np.zeros(n, bool)
+        near = lambda m, g=1: (max(s, (a - m) // g * g), min(e, -(-(b + m) // g) * g)) if e - s > self.WHOLE else (s, e)
+        old = [tuple(map(int, x.name.split("_")[1:3])) for x in work.glob(f"shot_*_{int(small)}") if list(x.glob("dense_*.json"))]; p, q = near(50)
+        lo, hi = next((x for x in old if s <= x[0] <= p and q <= x[1] <= e), near(100))      # a preview nearby has looked at it already
         for p, q, k in plan: skip[p:q] = k == "T"
         d = work / f"shot_{lo}_{hi}_{int(small)}"; d.mkdir(exist_ok=True); U.drop_broken(d)
-        if small: self.heads(src, lo, hi, work.parent)
+        with ThreadPoolExecutor(1) as ex:                                      # both at once: one needs the CPU, the other the GPU
+            scan = ex.submit(FX._scan_dense, src, n, skip, lo, hi, d)
+            if small: self.heads(src, *near(200, 250), work.parent)            # (this one mostly takes time to start, so it goes further)
+            scan.result()
         W = FX.segment_weights(src, n, skip, lo, hi, [c for c in cuts if lo < c < hi], width, d, False)
         T = [t for t in json.loads((d / f"tilted_{lo}_{hi}.json").read_text()) if t[0] - 8 < b and t[1] + 8 >= a]
         (run / f"tilted_{a}_{b}.json").write_text(json.dumps(T)); return {k: v for k, v in W.items() if a <= k < b}, (lo, hi)
@@ -315,7 +320,7 @@ class Engine:
             (run / f"mo_{a}_{b}.json").write_text(json.dumps(mo))
         out = Path(m["out"]); args = pipeline_args(H, src, out, size, S, run / "job.json", m.get("crf", 14))
         if S["small_faces"] == "span" and not args.span: send("note", id=self.id, kind="no_span")
-        args.resident = self.resident(size, (info["width"], info["height"]), m["memory_gb"]); args.face_dir = run; args.upright, args.late = upright, late; me = self; live = {}
+        args.resident = self.resident(size, (info["width"], info["height"]), m["memory_gb"]); args.face_dir = run; args.upright, args.late, args.seen = upright, late, max(a, f0 - 16); me = self; live = {}
         total = b - a; mean = []
 
         class Writer(self.writer_class):

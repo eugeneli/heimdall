@@ -1,6 +1,6 @@
 """What the window and its helper processes ask macOS for: the counterparts of the Windows calls in app.py, render.py, full.py, live.py and media.py.
 No torch, no Qt."""
-import ctypes, fcntl, functools, mmap, os, signal, subprocess, sys, tempfile, threading, time
+import ctypes, fcntl, functools, hashlib, mmap, os, signal, subprocess, sys, threading, time
 from pathlib import Path
 
 import numpy as np
@@ -36,11 +36,15 @@ class Group:
             except (ProcessLookupError, PermissionError): pass
 
 
-def lock(path):
-    """an open file if nobody else holds this lock, else None. It is free again when the process ends, however it ends"""
-    path = Path(path); path.parent.mkdir(parents=True, exist_ok=True); f = open(path, "a")
-    try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); return f
-    except OSError: f.close(); return None
+def lock(path, wait=0):
+    """an open file if nobody else holds this lock, else None. It is free again when the process ends, however it ends. wait: seconds to go on
+    trying, because locked() holds it for a moment too"""
+    path = Path(path); path.parent.mkdir(parents=True, exist_ok=True); f = open(path, "a"); end = time.time() + wait
+    while True:
+        try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); return f
+        except OSError:
+            if time.time() >= end: f.close(); return None
+            time.sleep(.02)
 
 
 def render_lock(folder): return Path(folder) / "render.lock"
@@ -62,13 +66,29 @@ class Awake:
         elif not on and self.p: self.p.kill(); self.p.wait(); self.p = None
 
 
+def _memory_name(name): return "/heimdall_" + hashlib.sha1(name.encode()).hexdigest()[:16]      # (macOS allows 31 characters)
+
+
 def shared_memory(name, size):
-    """the same memory for every process that asks for this name: a file in the user's own temporary folder, as large as what was written"""
-    p = Path(tempfile.gettempdir()) / ("heimdall_" + name.split("\\")[-1]); fd = os.open(p, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        if os.fstat(fd).st_size < size: os.ftruncate(fd, size)
-        return mmap.mmap(fd, size)
-    finally: os.close(fd)
+    """the same memory for every process that asks for this name, never on the disk. It stays until forget_memory(), also when nobody uses it"""
+    import _posixshmem
+    for _ in range(100):
+        fd = _posixshmem.shm_open(_memory_name(name), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            if not os.fstat(fd).st_size:
+                try: os.ftruncate(fd, size)                                   # works once
+                except OSError: time.sleep(.01); continue                     # another process is doing it right now
+            if os.fstat(fd).st_size >= size: return mmap.mmap(fd, size)
+        finally: os.close(fd)
+        forget_memory(name)                                                   # left over from a version with smaller pictures
+    raise OSError("no shared memory")
+
+
+def forget_memory(name):
+    """gone once nobody has it open any more"""
+    import _posixshmem
+    try: _posixshmem.shm_unlink(_memory_name(name))
+    except OSError: pass
 
 
 # ============================================================================================== files
@@ -133,7 +153,7 @@ class Speaker:
         self.q = q
         for _ in range(blocks):
             b = ctypes.POINTER(_Buffer)()
-            if self.A.AudioQueueAllocateBuffer(q, self.size, ctypes.byref(b)): raise OSError("no memory for sound")
+            if self.A.AudioQueueAllocateBuffer(q, self.size, ctypes.byref(b)): self.close(); raise OSError("no memory for sound")
             self.at[b.contents.data] = b; self.idle.append(b.contents.data); self.free.release()
 
     def write(self, y, stopped):
@@ -157,14 +177,14 @@ class Speaker:
 class Ready:
     """The sound device can need two seconds after a rest. After every use of the player it gets silence for a while, so that it's
     ready when Play is pressed. Not forever: a running sound keeps the Mac from going to sleep."""
-    LASTS = 120
+    LASTS = 120; AGAIN = 60                       # seconds; the second: until the next try without a sound device
 
-    def __init__(self): self.until, self.th, self.lock = 0.0, None, threading.Lock()
+    def __init__(self): self.until, self.th, self.lock, self.failed = 0.0, None, threading.Lock(), 0.0
 
     def __call__(self):
         with self.lock:
             self.until = time.time() + self.LASTS
-            if not self.th: self.th = threading.Thread(target=self._run, daemon=True); self.th.start()
+            if not self.th and time.time() > self.failed + self.AGAIN: self.th = threading.Thread(target=self._run, daemon=True); self.th.start()
 
     def _run(self):
         s = None
@@ -174,9 +194,9 @@ class Ready:
                 with self.lock:
                     if time.time() > self.until: self.th = None; break
                 s.write(y, lambda: time.time() > self.until)
-        except Exception as e:                                                # (no sound device: the next use tries again)
-            print("sound:", repr(e), file=sys.stderr)
-            with self.lock: self.th = None
+        except Exception as e:                                                # (no sound device: a later use tries again)
+            if not self.failed: print("sound:", repr(e), file=sys.stderr)
+            with self.lock: self.th, self.failed = None, time.time()
         finally:
             if s: s.close()
 

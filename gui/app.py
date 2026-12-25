@@ -1001,7 +1001,8 @@ class App(QObject):
     def _learn(self, m):
         """peak memory and speed of everything that ran, per card, kept on this PC only"""
         j_src = self.job["src"]; L = self.learned_all.setdefault(m["gpu"], []); r = S.record(m, src=j_src, full=False, frames=m["rendered"])
-        if not m["optimized"] and not self.job["cold"] and m["rendered"] >= 60:        # (the first run after loading is slower)
+        # (the first run after loading is slower; on a Mac every preview is: a full render does two pieces at a time)
+        if not MAC and not m["optimized"] and not self.job["cold"] and m["rendered"] >= 60:
             r["ms_per_frame"] = m["ms_per_frame"]
         L.append(r); del L[:-200]; self.keep_learned()
 
