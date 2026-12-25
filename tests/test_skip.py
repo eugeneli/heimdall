@@ -67,6 +67,6 @@ ui = QGuiApplication([]); import app as A_
 a = A_.App(); a.gpu = dict(name="NVIDIA GeForce RTX 5070", total=11.94, free=11.); a.info = dict(w=640, h=480, frames=1000, fps=25, audio=False); a.project = dict(settings={}, previews=[])
 ok(a.value("skip") == "off" and "skip" in a.basicKeys + a.advancedKeys and "skip" in A_.PREVIEW_KEYS, "off unless asked for")
 ok("skip" not in a._signature(), "old previews still count as made with today's settings"); k = a._build_key(); a.project["settings"] = dict(skip="on")
-ok(a._signature()["skip"] == "on" and a._label([1408, 1056]) == "1408x1056, Skip frames: On" and a._build_key()[:3] == k and a._build_key() != k, "on")
+ok(a._signature()["skip"] == "on" and a._label([1408, 1056]) == "1408x1056, Skip frames (beta): On" and a._build_key()[:3] == k and a._build_key() != k, "on")
 ok(a.setting("skip")["text"] == "On" and [o["text"] for o in a.setting("skip")["options"]] == ["Off", "On"], "the menu"); a.info = None
 print(f"skip: {n} checks passed", flush=True); os._exit(0)
