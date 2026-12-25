@@ -75,6 +75,11 @@ def least_gb(w, h, src=None, skip=False):
     return max(LOAD_GB, min(formula_gb(w, h, src, LEAST, skip), formula_gb(w, h, src, LEAN, skip)))
 
 
+def record(m, **kw):
+    """what is kept of a run (m: what the engine measured), for `learned`"""
+    return dict(w=m["size"][0], h=m["size"][1], peak_gb=m["peak_gb"], resident=m.get("resident"), skip=m.get("skip", False), **kw)
+
+
 def resident(w, h, limit, learned=(), src=None, skip=False):
     """how much of the model stays on the card: all 30 blocks if that fits, else as many as fit; -1 = none, and no command lists"""
     full, lean = full_gb(w, h, learned, src, skip), formula_gb(w, h, src, LEAN, skip)

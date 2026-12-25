@@ -120,10 +120,12 @@ class Full:
         """frames [s.a, x) are finished"""
         L = self.chain(s); return L[-1][1] if L else s["a"]
 
-    def remove(self, f):
-        """a part that is of no use. The window may be showing it: it lets go when it sees the stage 'fixing'"""
+    def remove(self, f): self.when_free(lambda: f.unlink(missing_ok=True))       # a part that is of no use
+
+    def when_free(self, act):
+        """act() on a finished part. The window may be showing it: it lets go when it sees the stage 'fixing'"""
         for k in range(150):
-            try: f.unlink(missing_ok=True); return
+            try: act(); return
             except PermissionError:
                 if k == 149: raise Problem("A finished part is in use by another program. Close it there, then resume.")
                 self.put(stage="fixing", work=self.work.name, now=not k); self.checkpoint(); time.sleep(.2)
@@ -288,11 +290,7 @@ class Full:
             fixes.splice(f, t, out_patches(out) + again + new, a, self.a.crf, self.a.preset, lambda d, n: self.checkpoint())
             if self.U.packets(t) != b - a: raise RuntimeError("a fixed part has the wrong length")
             with open(t, "r+b") as h: os.fsync(h.fileno())
-            for k in range(150):                                               # the window lets go of the parts when it sees this stage
-                try: os.replace(t, f); break
-                except PermissionError:
-                    if k == 149: raise Problem("A finished part is in use by another program. Close it there, then resume.")
-                    self.checkpoint(); time.sleep(.2)
+            self.when_free(lambda: os.replace(t, f))
             for p in again + new: fixes.accept(p.folder)
             self.note_fixes(f.name, [i for i in has if i not in [p.id for p in undo]] + [p.id for p in new])
 

@@ -29,7 +29,7 @@ def run(src, a=0, b=None, out=None):
     c = av.open(str(src)); v = c.streams.video[0]; v.thread_type = "AUTO"; fps = float(U.snap_fps(v))
     a0, a = a, (a + EVERY - 1) // EVERY * EVERY
     first = U.first_pts(src)
-    it = U.deinterlace.frames_at(c, v, round(max(0, a - 60) / fps / v.time_base) + first, int((a + .49) / fps / v.time_base) + first) if a else c.decode(v)
+    it = U.frames_from(c, v, fps, first, a, early=60)
     H, buf, t0 = {}, [], time.time()
 
     def flush():

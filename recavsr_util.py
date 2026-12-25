@@ -7,7 +7,7 @@
   concat(parts, out)    -> lossless packet concat at exact CFR
   packets(path)         -> number of video packets (frame count of an x264 bframes=0 file)
 """
-import bisect, hashlib, json, os, shutil, subprocess, sys, time
+import bisect, hashlib, itertools, json, os, shutil, subprocess, sys, time
 from fractions import Fraction
 from pathlib import Path
 
@@ -64,11 +64,13 @@ def probe(src):
 def first_pts(src):
     """timestamp of the first frame. Not always the stream's start_time: MPEG-4 AVIs with B-frames start one frame later"""
     with av.open(str(src)) as c:
-        L = []
-        for p in c.demux(c.streams.video[0]):
-            if p.pts is not None and not p.is_discard: L.append(p.pts)
-            if len(L) >= 64: break
-    return min(L, default=0)
+        return min((p.pts for p in itertools.islice(deinterlace.shown(c, c.streams.video[0]), 64)), default=0)
+
+
+def frames_from(c, v, fps, t0, a, early=30):
+    """decoded frames from number a on (some before it come too: skip them). t0: timestamp of frame 0"""
+    if not a: return c.decode(v)
+    return deinterlace.frames_at(c, v, round(max(0, a - early) / fps / v.time_base) + t0, int((a + .49) / fps / v.time_base) + t0)
 
 
 def source_key(src):
@@ -119,7 +121,7 @@ def scan(src, cache_dir=None, quiet=False, nproc=None, on=None):
     say(f"scanning source for frame count and scene cuts (once, {nproc} parallel decoders)...")
     c = av.open(src)
     v = c.streams.video[0]
-    pk = sorted((p.pts, p.is_keyframe) for p in c.demux(v) if p.pts is not None and not p.is_discard)   # packet scan, no decode
+    pk = sorted((p.pts, p.is_keyframe) for p in deinterlace.shown(c, v))   # packet scan, no decode
     tb = v.time_base
     c.close()
     n, t0 = len(pk), float(pk[0][0] * tb)

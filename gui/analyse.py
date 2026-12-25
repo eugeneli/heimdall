@@ -39,8 +39,7 @@ def index(src, out, T=None):
     import array
     with av.open(src) as c:
         v = c.streams.video[0]; a = array.array("q"); sec = 1 / float(v.time_base); top, was, low = None, None, 0
-        for p in c.demux(v):
-            if p.pts is None or p.is_discard: continue
+        for p in D.shown(c, v):
             if top is not None:
                 if p.pts > top + sec: was = top
                 elif p.pts < top - sec and was is not None and p.pts >= was - sec: top, was = was, None      # one wild time, and it goes on as before
@@ -80,12 +79,11 @@ def main(src, folder):
     try: P = index(src, folder / "index.npy", T)
     except Jump as e: send("jump", at=e.args[0]); return
     send("index", frames=len(P))
-    with av.open(src) as c: v = c.streams.video[0]; fps, tb = U.snap_fps(v), v.time_base; st = v.start_time or 0
-    off = float(np.abs((P - P[0]) * float(tb * fps) - np.arange(len(P))).max()) if len(P) else 0
+    with av.open(src) as c: v = c.streams.video[0]; fps, tb = U.snap_fps(v), v.time_base
     g, holes = D.grid(P, tb, fps); odd = g is None; g = D.even(P, tb) if odd else g
     if T and (e := D.even(P, tb)):                                 # read through the grid, every frame counts once
-        fps = Fraction(e["fps"]); g, holes = D.grid(P, tb, fps); odd = g is None; g = g or e; off = float(np.abs((P - P[0]) * float(tb * fps) - np.arange(len(P))).max())
-    send("timing", fields=bool(T), grid=g, even=odd and g is not None, holes=holes, off=round(off, 3), late=round(float((P[0] - st) * tb * fps), 2))
+        fps = Fraction(e["fps"]); g, holes = D.grid(P, tb, fps); odd = g is None; g = g or e
+    send("timing", fields=bool(T), grid=g, even=odd and g is not None, holes=holes)
     if not src.lower().endswith(".dei"):                           # (that one is being deinterlaced already)
         try: x, order = interlaced(src, P)
         except Exception as e: print("interlace check failed:", repr(e)); x, order = None, "tff"
@@ -94,11 +92,8 @@ def main(src, folder):
     except SystemExit as e: send("failed", text=str(e)); return
     send("cuts", cuts=scan["cuts"])
     import hybrid_faces as HF
-    for k in range(3):                                             # the detector fails once in a while; what it has done stays done
-        try: faces(src, folder, scan); break
-        except HF.NoDetector as e:
-            print(repr(e))
-            if k == 2: send("failed", faces=True, text=str(e)); return
+    try: faces(src, folder, scan)
+    except HF.NoDetector as e: print(repr(e)); send("failed", faces=True, text=str(e)); return
     send("scanned")
 
 

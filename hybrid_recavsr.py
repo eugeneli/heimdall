@@ -175,10 +175,10 @@ def setup_engine(rt, a):
     if a.mc_lock != "off": import mc_staticlock; mc_staticlock.GRAPHS = R.GRAPHS
 
 
-def skip_piece(rt, FC, eng, sk, ahead, esize, pr, finish, count):
+def skip_piece(rt, eng, sk, ahead, esize, pr, finish, count):
     """--skip-frames: one piece, sk = its hybrid_skip.Skipper. The model sees only the chosen frames; all go to finish(job frame, x) in order.
     ahead() starts the check of the piece after this one"""
-    k = 0; eh, ew = esize
+    k = 0; eh, ew = esize; FC = rt.FC
     while True:
         size = 21 if k == 0 else 8
         with pr("skip: choose"): keys = sk.block(k, size)
@@ -285,19 +285,20 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
                 if keep is not None: keep.reset()
                 if eng is None: eng = FC.Engine(rt.model, H, W, 42, dev)        # built once per segment,
                 else: eng.reset(42)                                              # then reset per piece: same output, no gc (80 ms)
-                if a.skip_frames: check_piece(i); skip_piece(rt, FC, eng, skipper.pop(i), lambda: check_piece(i + 1), esize, pr, lambda j, x: finish(A + j, x, p), through)
-                for start, valid, block in () if a.skip_frames else rt.block_schedule(e2 - s):
-                    lo = s - A + start
-                    with pr("reader wait"): store.pull_to(lo + valid)
-                    with pr("lq prep"): lq = FC.prepare_block_gpu(store.lr_range(lo, lo + valid), valid, block, esize, dev)
-                    with pr("dit step"): lat = eng.step(lq)
-                    left, g = valid, s + start
-                    with pr("decoder"): chunks = eng.decode(lat, lq)
-                    while chunks:
-                        rgb = chunks.pop(0); take = min(left, rgb.shape[2])
-                        for c in range(take): finish(g, rgb[0, :, c, :eh, :ew].float(), p); g += 1
-                        left -= take; del rgb
-                    assert left == 0
+                if a.skip_frames: check_piece(i); skip_piece(rt, eng, skipper.pop(i), lambda: check_piece(i + 1), esize, pr, lambda j, x: finish(A + j, x, p), through)
+                else:
+                    for start, valid, block in rt.block_schedule(e2 - s):
+                        lo = s - A + start
+                        with pr("reader wait"): store.pull_to(lo + valid)
+                        with pr("lq prep"): lq = FC.prepare_block_gpu(store.lr_range(lo, lo + valid), valid, block, esize, dev)
+                        with pr("dit step"): lat = eng.step(lq)
+                        left, g = valid, s + start
+                        with pr("decoder"): chunks = eng.decode(lat, lq)
+                        while chunks:
+                            rgb = chunks.pop(0); take = min(left, rgb.shape[2])
+                            for c in range(take): finish(g, rgb[0, :, c, :eh, :ew].float(), p); g += 1
+                            left -= take; del rgb
+                        assert left == 0
                 eng.release()
             torch.cuda.synchronize(dev); sec[kind] += time.perf_counter() - ts; frames[kind] += e - s
         assert not tail

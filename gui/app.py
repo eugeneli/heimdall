@@ -149,7 +149,7 @@ def kernel_state():
     return h.hexdigest()[:16]
 
 
-def kernel_files(): return sum(1 for f in KERNELS.rglob("*") if f.is_file()) if KERNELS.exists() else 0
+def kernel_files(): return sum(len(f) for _, _, f in os.walk(KERNELS))
 
 
 # ============================================================================================== settings
@@ -202,7 +202,7 @@ class App(QObject):
         self.path = self.src = self.info = self.dir = self.index = self.cuts = self.scan = self.engine = self.job = None
         self.mode, self.kind, self.cut_part = "off", {}, 0                # how the open video is deinterlaced; what is known about that
         self.project, self.notices, self.thumbs, self.clips, self.serial, self.loaded = {}, {}, {}, {}, 0, False
-        self.learned_all = read_json(DATA / "measurements.json", {}); self.gpu = read_gpu(); self.prefs = read_json(DATA / "app.json", {})
+        self._sizes = None, []; self.learned_all = read_json(DATA / "measurements.json", {}); self.gpu = read_gpu(); self.prefs = read_json(DATA / "app.json", {})
         if isinstance(self.prefs.get("volume"), (int, float)): self.player._volume = min(1.0, max(.01, self.prefs["volume"]))
         self.player.mutedChanged.connect(lambda: (self.prefs.update(volume=round(self.player._volume, 3)), self.save_timer.start()))
         self.over = False; self._delete_rest()
@@ -435,8 +435,8 @@ class App(QObject):
             self._fields(share=m["share"], order=m["order"]); x = m["share"] or 0; own = self.kind.get("deinterlace"); self.keysChanged.emit()
             used = self._used(); gaps, even, two = self.kind.get("holes"), self.kind.get("even"), self.kind.get("fields")
             if (gaps or even or two) and self.kind.get("grid"):
-                if used and not gaps and not even: pass
-                elif used: self.notice("timing", "Uneven frame rate: the finished video will drift away from its sound." if even else f"{gaps} frames are missing in this video, so the finished one will run ahead of the sound.")
+                if used:
+                    if gaps or even: self.notice("timing", "Uneven frame rate: the finished video will drift away from its sound." if even else f"{gaps} frames are missing in this video, so the finished one will run ahead of the sound.")
                 else:
                     self._fields(fill=True)
                     if self._gap_text(): self.notice("timing", self._gap_text())
@@ -568,7 +568,10 @@ class App(QObject):
     def learned(self): return self.learned_all.get(self.gpu["name"], [])
 
     def sizes(self):
-        return S.size_options(self.info["w"], self.info["h"], self.limit(), self.learned(), skip=self.skips()) if self.info else []
+        if not self.info: return []
+        k = (self.info["w"], self.info["h"], self.limit(), self.skips(), self.gpu["name"])         # (asked for several times per shown frame)
+        if self._sizes[0] != k: self._sizes = k, S.size_options(*k[:3], self.learned(), skip=k[3])
+        return self._sizes[1]
 
     # ---- the memory limit: belongs to the card, not to one video
     def limit(self):
@@ -588,7 +591,7 @@ class App(QObject):
     def _limit_info(self):
         if not self.gpu["total"]: return dict(ok=False)
         lo, hi = S.limit_range(self.gpu["total"]); d, v = S.default_limit(self.gpu["name"], self.gpu["total"]), self.limit(); e = self.value("ai_size") if self.info else None
-        return dict(ok=hi > lo, low=lo, high=hi, start=d, value=v, total=self.gpu["total"], need=S.peak_gb(*e, v, self.learned(), self.source(), self.skips()) if e else 0.0, changed=v != d, over=v > d,
+        return dict(ok=hi > lo, low=lo, high=hi, start=d, value=v, total=self.gpu["total"], need=self.peak(e) if e else 0.0, changed=v != d, over=v > d,
                     text=f"{v:.1f} GB" + (" (suggested)" if v == d else ""))
     limitInfo = Property("QVariantMap", _limit_info, notify=settingsChanged)
 
@@ -693,6 +696,8 @@ class App(QObject):
         """(milliseconds per frame of the open video at this size, measured?)"""
         return S.ms_per_frame(*size, self.gpu["name"], self.learned(), skip, S.resident(*size, self.limit(), self.learned(), self.source(), skip))
 
+    def peak(self, size): return S.peak_gb(*size, self.limit(), self.learned(), self.source(), self.skips())
+
     def _time(self):
         e = self.value("ai_size") if self.info else None
         if not e: return ""
@@ -701,7 +706,7 @@ class App(QObject):
 
     def _memory(self):
         e = self.value("ai_size") if self.info else None
-        return f"{S.peak_gb(*e, self.limit(), self.learned(), self.source(), self.skips()):.1f} of {self.gpu['total']:.0f} GB" if e else ""
+        return f"{self.peak(e):.1f} of {self.gpu['total']:.0f} GB" if e else ""
 
     def file_gb(self):
         """the largest the finished video can get"""
@@ -858,7 +863,7 @@ class App(QObject):
             if tuple(b["key"][1]) == size: self.job["build"] = b["id"]; self.engine.send(cmd="cancel", id=b["id"])
             else: self.engine.close(now=True); self.engine, self.loaded, swapped = None, False, True
         if self.engine is None:
-            g = read_gpu(); need = S.peak_gb(*size, self.limit(), self.learned(), self.source(), self.skips())
+            g = read_gpu(); need = self.peak(size)
             if need > g["free"] + 0.8 and not swapped:       # (Windows can move the desktop's own memory aside, not a game's)
                 self.notice("engine", f"Other programs are using {g['total'] - g['free']:.1f} GB of GPU memory. Close some if this preview is slow.")
             self._start_engine()
@@ -924,12 +929,13 @@ class App(QObject):
 
     def _learn(self, m):
         """peak memory and speed of everything that ran, per card, kept on this PC only"""
-        j_src = self.job["src"]; L = self.learned_all.setdefault(m["gpu"], []); r = dict(w=m["size"][0], h=m["size"][1], src=j_src, peak_gb=m["peak_gb"], resident=m["resident"], skip=m.get("skip", False), full=False, frames=m["rendered"])
+        j_src = self.job["src"]; L = self.learned_all.setdefault(m["gpu"], []); r = S.record(m, src=j_src, full=False, frames=m["rendered"])
         if not m["optimized"] and not self.job["cold"] and m["rendered"] >= 60:        # (the first run after loading is slower)
             r["ms_per_frame"] = m["ms_per_frame"]
         L.append(r); del L[:-200]; self.keep_learned()
 
     def keep_learned(self):
+        self._sizes = None, []
         try: write_json(DATA / "measurements.json", self.learned_all)
         except OSError as e: print("measurements:", repr(e), file=sys.stderr)      # (only estimates: no reason to lose the preview)
 

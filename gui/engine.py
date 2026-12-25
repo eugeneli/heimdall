@@ -71,7 +71,7 @@ class Engine:
 
     # ---- progress
     def kernels(self):
-        return sum(1 for _ in KERNELS.rglob("*") if _.is_file()) if KERNELS.exists() else 0
+        return sum(len(f) for _, _, f in os.walk(KERNELS))
 
     def say(self, stage, done=0, total=0):
         if self.cancel.is_set(): raise Cancelled
