@@ -1,5 +1,5 @@
 """The window's side of everything: the open video, its project file, settings, previews and the engine process. No torch."""
-import ctypes, hashlib, json, os, shutil, subprocess, sys, threading, time
+import ctypes, hashlib, json, os, re, shutil, subprocess, sys, threading, time
 from ctypes import wintypes
 from fractions import Fraction
 from pathlib import Path
@@ -145,7 +145,7 @@ def kernel_state():
     h.update(read_gpu()["name"].encode())
     for f in sorted([*ROOT.glob("*.py"), *(ROOT / "standalone").rglob("*.py")]):
         t = f.read_bytes()
-        if b"import triton" in t: h.update(t.replace(b"\r\n", b"\n"))
+        if re.search(rb"^\s*(import|from)\b.*\btriton\b", t, re.M): h.update(t.replace(b"\r\n", b"\n"))
     return h.hexdigest()[:16]
 
 
