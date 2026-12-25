@@ -269,11 +269,12 @@ class Engine:
         e = min([c for c in cuts if c > f0] + [n])
         if a > s and (f0 - a < OV or e - a < 96): a -= HF.PIECE                # still inside the crossfade / last piece joined to the one before
         last = min([c for c in cuts if c >= f1] + [n])                         # 9 more frames: StaticLock looks ahead
-        b = min(last, a + 21 + -(-max(0, f1 + 9 - a - 21) // 8) * 8); more = 0
+        la = 11 if MAC else 9                                                  # (Mac: exact with a moving camera too, 7 for StaticLock and 4 for the moving lock)
+        b = min(last, a + 21 + -(-max(0, f1 + la - a - 21) // 8) * 8); more = 0
         # the frames shown are chosen, made and rendered as in the full render: that depends on a few after them
         if self.skip:
-            import hybrid_skip as SK; more = SK.TAIL; r = max([s] + [c for c in cuts if c < f1 + 9]); r += (f1 + 8 - r) // HF.PIECE * HF.PIECE
-            b = min(last, max(max(a, r) + SK.FIRST, f1 + 9 + more))
+            import hybrid_skip as SK; more = SK.TAIL; r = max([s] + [c for c in cuts if c < f1 + la]); r += (f1 + la - 1 - r) // HF.PIECE * HF.PIECE
+            b = min(last, max(max(a, r) + SK.FIRST, f1 + la + more))
         if last - b < 4: b = last
         inner = [c for c in cuts if a < c < b]
         FX.LO, FX.HI = S["face_limit"]; small = S["small_faces"] != "ai"; faces = work / f"faces_{a}_{b}"; faces.mkdir(exist_ok=True); U.drop_broken(faces)

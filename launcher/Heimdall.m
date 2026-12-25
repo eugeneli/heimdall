@@ -121,7 +121,7 @@ static NSString *unpack(void) {
         else if ([ev isEqual:@"need"]) {
             BOOL pk = [last[@"packages"] intValue] > 0, fs = [last[@"files"] count] > 0;
             self->step.stringValue = [NSString stringWithFormat:@"Heimdall needs to download its %@ (%.1f GB) before it can start.", pk && fs ? @"models and components" : pk ? @"components" : @"models", [last[@"gb"] doubleValue]];
-            self->detail.stringValue = @"Then it prepares itself for this Mac, once. That takes about 10 minutes."; [self offer:@"Download"];
+            self->detail.stringValue = @"Then it prepares itself for this Mac, once. That takes about 3 minutes."; [self offer:@"Download"];
         } else [self fail:last[@"text"] ?: @"Heimdall's setup couldn't start. Download Heimdall again."];
     }];
 }
