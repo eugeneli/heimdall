@@ -6,7 +6,7 @@ before StaticLock, so the grain and the rest of the post chain treat it like any
 the render (tone and shading match), detail from the upright run.
 
 build(...) runs at the start of a segment (before the main engine exists) and returns hook(job frame k, u8 (H,W,3)) or None."""
-import math
+import math, sys
 import numpy as np
 
 R0, R1 = 0.30, 0.50                          # inner-face mask: full to R0 x face size, gone at R1
@@ -61,6 +61,8 @@ def _engine_run(rt, FC, u8, esize, piece, ov, warm, sink):
         eng.release()
     eng.release(keep_kv=False); del eng
 
+
+if sys.platform == "darwin": from mac_render import engine_run as _engine_run
 
 MAX_PX = 0.8                                 # upright engine pixels <= this x the main engine's (a head that moves across the frame makes a wide crop)
 

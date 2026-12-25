@@ -1,6 +1,6 @@
 """The window's side of a full render: starts gui/full.py, follows its status file, shows its live pictures. The render process does
 not need the window: it can go on without it, and a window opened later finds it again."""
-import ctypes, json, os, shutil, time
+import ctypes, json, os, shutil, sys, time
 from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, Qt, QTimer, Signal, Slot
@@ -10,11 +10,14 @@ import live, sizing as S
 from live import lock_name
 
 ROOT = Path(__file__).resolve().parents[1]
+MAC = sys.platform == "darwin"
+if MAC: import platform_mac as PM
 ACTIVE = ("waiting", "running", "pausing")
 
 
 def alive(d):
     """is a render process working in this project folder?"""
+    if MAC: return PM.locked(PM.render_lock(d))
     K = ctypes.WinDLL("kernel32"); K.OpenMutexW.restype = ctypes.c_void_p; h = K.OpenMutexW(0x100000, False, lock_name(d))
     if h: K.CloseHandle(ctypes.c_void_p(h))
     return bool(h)
@@ -70,11 +73,12 @@ class Render(QObject):
         from app import PREVIEW_KEYS; st = {k: a.value(k) for k in ("output", *PREVIEW_KEYS, "format", "crf")}
         need = a.file_gb()
         same = os.path.splitdrive(self.dir)[0].lower() == os.path.splitdrive(out.resolve())[0].lower()      # the parts, then the finished video next to them
+        if MAC: same = PM.volume(self.dir) == PM.volume(out.parent)
         for d, n in [(self.dir, need * (2 if same else 1))] + ([] if same else [(out.parent, need)]):
             try: free = shutil.disk_usage(d).free / 2 ** 30
             except OSError: a.notice("engine", "The video can't be saved there. Choose another folder."); return
             if free < n:
-                a.notice("engine", f"Not enough space on {os.path.splitdrive(str(Path(d).resolve()))[0]} (needs up to {n:.0f} GB, {free:.0f} GB free).")
+                a.notice("engine", f"Not enough space on {PM.volume(d) if MAC else os.path.splitdrive(str(Path(d).resolve()))[0]} (needs up to {n:.0f} GB, {free:.0f} GB free).")
                 return
         e = a.value("ai_size"); real = any(m.get("full") and [m["w"], m["h"]] == e for m in a.learned())
         lo, hi = a.part(); part = dict(start=lo, frames=hi - lo) if hi - lo < a.info["frames"] else {}
@@ -134,7 +138,8 @@ class Render(QObject):
     def showFile(self):
         import subprocess
         f = Path(self.spec()["out"])
-        if f.exists(): subprocess.Popen(f'explorer /select,"{f}"')
+        if MAC and f.exists(): PM.show_file(f)
+        elif f.exists(): subprocess.Popen(f'explorer /select,"{f}"')
         else: self.state = ""; self._look(True); self.changed.emit(); self.app.notice("engine", f"{f.name} is no longer in {f.parent}.")
 
     @Slot(str)

@@ -22,7 +22,8 @@ def run(src, a=0, b=None, out=None):
     """detect heads in frames a, a+EVERY, ... < b; returns {frame: [[x, y, face_px, eyes]]}"""
     import av, numpy as np, torch, torchvision
     sys.path.insert(0, str(HERE)); import recavsr_util as U
-    M = torchvision.models.detection.keypointrcnn_resnet50_fpn(weights="DEFAULT").eval().cuda()
+    mac = sys.platform == "darwin"; dev = "mps" if mac else "cuda"
+    M = torchvision.models.detection.keypointrcnn_resnet50_fpn(weights="DEFAULT").eval().to(dev)
     M.rpn._pre_nms_top_n["testing"] = M.rpn._post_nms_top_n["testing"] = 300   # with fp16: 24% faster, all small heads kept
     M.roi_heads.score_thresh, M.roi_heads.detections_per_img = SCORE, 16        # keypoint head only on the boxes that are kept
     M.backbone.to(memory_format=torch.channels_last)
@@ -33,8 +34,8 @@ def run(src, a=0, b=None, out=None):
     H, buf, t0 = {}, [], time.time()
 
     def flush():
-        x = [torch.from_numpy(im).cuda().permute(2, 0, 1).float() / 255 for _, im in buf]
-        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.float16): O = M(x)
+        x = [torch.from_numpy(im).to(dev).permute(2, 0, 1).float() / 255 for _, im in buf]
+        with torch.inference_mode(), torch.autocast(dev, dtype=torch.float16, enabled=not mac): O = M(x)
         for (i, _), o in zip(buf, O):
             r = []
             for s, kp, kc in zip(o["scores"].float().cpu().numpy(), o["keypoints"].float().cpu().numpy(), o["keypoints_scores"].float().cpu().numpy()):
@@ -54,7 +55,7 @@ def run(src, a=0, b=None, out=None):
             if out: Path(out).with_suffix(".count").write_text(str(i - a0))      # how far it is, for the window
         if i % (EVERY * 250) == 0 and i > a: print(f"  pose {i}, {time.time() - t0:.0f} s", flush=True)
     if buf: flush()
-    d = dict(every=EVERY, a=a0, b=b, heads=H, peak_gb=round(torch.cuda.max_memory_reserved() / 2 ** 30, 2))
+    d = dict(every=EVERY, a=a0, b=b, heads=H, peak_gb=round((torch.mps.driver_allocated_memory() if mac else torch.cuda.max_memory_reserved()) / 2 ** 30, 2))
     if out: tmp = Path(out).with_suffix(".tmp"); tmp.write_text(json.dumps(d)); tmp.replace(out); Path(out).with_suffix(".count").unlink(missing_ok=True)
     return d
 

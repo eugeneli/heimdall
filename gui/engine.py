@@ -18,6 +18,7 @@ import sizing
 from live import file_count
 # files in the kernel cache after a first preview; files another AI size adds (only for the progress bar)
 KERNEL_FILES, MORE_FILES, SKIP_FILES = 530, 175, 128
+MAC = sys.platform == "darwin"
 BACK, OV = 3000, 8                          # frames searched backwards for the start of the shot; overlap of two pieces
 
 
@@ -97,12 +98,59 @@ class Engine:
         miss = [p.name for p in need if not p.exists()]
         if miss: raise Problem(f"Model files are missing in {R.MODELS}: {', '.join(miss)}")
         import torch
+        if MAC: self.fit_to_mac(need); from mac_torch import TORCH as torch
         if not torch.cuda.is_available(): raise Problem("No NVIDIA GPU with a working driver was found.")
         self.rt = R.Runtime(); self.torch = torch
+        if MAC: self.rt.check = self.check
         import hybrid_recavsr, hybrid_facefix, hybrid_faces
         if hybrid_faces.CV not in sys.path: sys.path.append(hybrid_faces.CV)
         self.H, self.FX, self.R = hybrid_recavsr, hybrid_facefix, R
         self.writer_class, self.reader_class = R.Writer, hybrid_recavsr.Reader
+
+    def check(self):
+        if self.cancel.is_set(): raise Cancelled
+
+    def fit_to_mac(self, files):
+        """Apple Silicon: once per Mac, and again after an update of macOS, the Neural Engine's part of the model is made (some minutes)"""
+        import metal_ane, calibrate
+        if not metal_ane.profile(): calibrate.run(files, lambda x, _: (self.check(), send("progress", id=self.id, stage="optimizing", done=round(1000 * x), total=1000)))
+
+    def heads(self, src, a, b, d):
+        """Mac: the search for heads the face detector missed, as before a full render, so that a preview has the same faces"""
+        import subprocess, hybrid_pose as HP, recavsr_util as U, torch
+        if HP.ensure(src, a, b, gpu=False) is not None or not (Path(torch.hub.get_dir()) / "checkpoints" / "keypointrcnn_resnet50_fpn_coco-fc266e95.pth").exists(): return
+        p = subprocess.Popen([sys.executable, "-I", "-X", "utf8", str(ROOT / "hybrid_pose.py"), src, str(d / f"pose_{U.source_key(src)}_{a}_{b}.json"), "--start", str(a), "--end", str(b)],
+                             cwd=str(ROOT), stdin=subprocess.DEVNULL)
+        try:
+            while p.poll() is None: self.check(); time.sleep(.05)
+        except Cancelled: p.kill(); p.wait(); raise
+
+    def shot_faces(self, src, n, a, b, s, cuts, plan, width, small, work, run):
+        """Mac: faces are tracked over the whole shot (a long one: 200 frames around the preview), as in the full render: a face found later is
+        followed back, one that is there already keeps its track. Returns (weights, [first, end) of the shot that was looked at)"""
+        import numpy as np, recavsr_util as U
+        self.say("faces"); FX = self.FX; e = min([c for c in cuts if c >= b] + [n]); lo, hi = s, e; skip = np.zeros(n, bool)
+        if e - s > 1000: lo, hi = max(s, (a - 200) // 250 * 250), min(e, -(-(b + 200) // 250) * 250)      # (steps of 250: the next preview nearby finds it done)
+        for p, q, k in plan: skip[p:q] = k == "T"
+        d = work / f"shot_{lo}_{hi}_{int(small)}"; d.mkdir(exist_ok=True); U.drop_broken(d)
+        if small: self.heads(src, lo, hi, work.parent)
+        W = FX.segment_weights(src, n, skip, lo, hi, [c for c in cuts if lo < c < hi], width, d, False)
+        T = [t for t in json.loads((d / f"tilted_{lo}_{hi}.json").read_text()) if t[0] - 8 < b and t[1] + 8 >= a]
+        (run / f"tilted_{a}_{b}.json").write_text(json.dumps(T)); return {k: v for k, v in W.items() if a <= k < b}, (lo, hi)
+
+    def whole_shots(self, src, wh, a, s, cuts, n):
+        """Mac: the steadiness threshold of a shot comes from its first 256 frames, as in the full render, also where the preview has only a part of them"""
+        old, H, torch = self.R.sl_median, self.H, self.torch
+
+        def median(rt, store, lo, hi):
+            x = s if not lo else a + lo; k = min([c for c in cuts if c > x] + [n]) - x; k = min(k, 256)
+            if (x, k) == (a + lo, hi - lo): return old(rt, store, lo, hi)
+            r = H.Reader(src, x, k, wh, torch)
+            try: L = [r.get() for _ in range(k)]
+            finally: self.end_threads([r], None)
+            class Shot: gpu = staticmethod(lambda p, q, keep=False: torch.stack(L[p:q]).to(rt.device))
+            return old(rt, Shot, 0, k)
+        return median
 
     # ---- the shot around a frame
     def measure(self, src, pts, a, b, work):
@@ -144,7 +192,7 @@ class Engine:
             import recavsr_util as U
             i = U.probe(m["file"]); wh = (i["width"], i["height"]); self.learned = m.get("learned", ())
             # each size once more with all of the model waiting in normal memory
-            tries = [(s, lean) for s in sizes for lean in (False, True) if not lean or self.resident(s, wh, m["memory_gb"]) >= 0]
+            tries = [(s, lean) for s in sizes for lean in ((False,) if MAC else (False, True)) if not lean or self.resident(s, wh, m["memory_gb"]) >= 0]
             for k, (size, self.lean) in enumerate(tries):
                 r = None
                 try: r = self.render(m, S, size)
@@ -226,7 +274,11 @@ class Engine:
         FX.LO, FX.HI = S["face_limit"]; small = S["small_faces"] != "ai"; faces = work / f"faces_{a}_{b}"; faces.mkdir(exist_ok=True); U.drop_broken(faces)
         W, plan, skip = {}, None, np.zeros(n, bool); a_s = [x for x in [s] + [c for c in cuts if c > s] if x < b]; ends = [c for c in cuts if c >= b][:1] or [n]
         edges = a_s + ends
-        if small or S["tilted"] == "on":
+        known = HF.cache_file(work.parent, src); upright = None
+        if MAC and (small or S["tilted"] == "on") and m.get("cuts") is not None and known.exists():
+            plan = HF.pieces([0] + m["cuts"] + [n], json.loads(known.read_text()), FX.LO - 2 if small else 0); run = work / f"run_{a}_{b}"; run.mkdir(exist_ok=True)
+            W, upright = self.shot_faces(src, n, a, b, s, m["cuts"], plan, info["width"], small, work, run)
+        elif small or S["tilted"] == "on":
             self.say("faces"); run = work / f"run_{a}_{b}"; run.mkdir(exist_ok=True)
             idx, F, th = FX._scan_dense(src, n, skip, a, b, faces)
             if small:
@@ -254,7 +306,7 @@ class Engine:
             (run / f"mo_{a}_{b}.json").write_text(json.dumps(mo))
         out = Path(m["out"]); args = pipeline_args(H, src, out, size, S, run / "job.json", m.get("crf", 14))
         if S["small_faces"] == "span" and not args.span: send("note", id=self.id, kind="no_span")
-        args.resident = self.resident(size, (info["width"], info["height"]), m["memory_gb"]); args.face_dir = run; me = self; live = {}
+        args.resident = self.resident(size, (info["width"], info["height"]), m["memory_gb"]); args.face_dir = run; args.upright = upright; me = self; live = {}
         total = b - a; mean = []
 
         class Writer(self.writer_class):
@@ -272,12 +324,13 @@ class Engine:
             def __init__(r, *x, **k): live.setdefault("readers", []).append(r); super().__init__(*x, **k)
 
         self.R.Writer, H.Reader = Writer, Reader; self.say("upscaling", 0, total); stats = run / "stats.json"; t = time.time()
-        part = Path(str(out) + ".part.mp4")
+        part = Path(str(out) + ".part.mp4"); median = self.R.sl_median
+        if MAC: self.R.sl_median = self.whole_shots(src, (info["width"], info["height"]), a, s, cuts, n)
         try:
             H.render_segment(self.rt, args, info, self.R.settings(), dict(cuts=inner, frames=n), plan, a, b, out, stats)
         except BaseException:
             self.end_threads(live.get("readers", []), live.get("writer")); live.clear(); part.unlink(missing_ok=True); raise
-        finally: self.R.Writer, H.Reader = self.writer_class, self.reader_class
+        finally: self.R.Writer, H.Reader = self.writer_class, self.reader_class; self.R.sl_median = median
         st = json.loads(stats.read_text()); live.clear()
         if st["nan_count"] or not pictures_ok([(a + k, x, y) for k, x, y in mean], src, pts):
             out.unlink(missing_ok=True); raise Problem("The model gave a broken picture on this GPU, so it isn't supported yet.")

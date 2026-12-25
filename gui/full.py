@@ -20,6 +20,8 @@ import fixes, live, sizing
 from engine import Problem, ROOT
 from live import lock_name, read_json
 
+MAC = sys.platform == "darwin"
+if MAC: import platform_mac as PM
 PART_MIN, PART_MAX = 1000, 2000                    # frames per part: ends at the first cut after PART_MIN, else at PART_MAX
 SEG = 3000                                         # the pipeline's segments: shorter than its 6000, so the first picture comes sooner
 WARM = 64                                          # frames a restart in mid-shot needs before its first kept frame
@@ -326,6 +328,7 @@ class Full:
     # ---- all of it
     def render(self):
         a, E = self.a, self.E; import numpy as np, torch
+        if MAC: from mac_torch import TORCH as torch; E.check = self.checkpoint            # (asked much more often than frames are finished)
         self.groups, self.posed = [], []
         for s in self.segs:
             if self.groups and self.groups[-1][1] - self.groups[-1][0] < POSE: self.groups[-1][1] = s["b"]
@@ -386,7 +389,9 @@ class Full:
 
     def keep_awake(self):
         """a thread of its own: Windows keeps the PC awake for as long as the thread that asked says so"""
-        set_ = ctypes.windll.kernel32.SetThreadExecutionState; was = None
+        if MAC: awake = PM.Awake(); set_ = lambda x: awake(x == 0x80000001)
+        else: set_ = ctypes.windll.kernel32.SetThreadExecutionState
+        was = None
         while True:
             want = not (self.d / "render_sleep").exists()
             if want != was: set_(0x80000001 if want else 0x80000000); was = want
@@ -403,7 +408,11 @@ class Full:
 
 
 if __name__ == "__main__":
-    D = Path(sys.argv[2]); K = ctypes.WinDLL("kernel32", use_last_error=True); K.CreateMutexW.restype = ctypes.c_void_p
+    D = Path(sys.argv[2])
+    if MAC:
+        if mine := PM.lock(PM.render_lock(D)): Full(D).run()                   # not free: one is running already
+        sys.stderr.flush(); os._exit(0)
+    K = ctypes.WinDLL("kernel32", use_last_error=True); K.CreateMutexW.restype = ctypes.c_void_p
     mutex = K.CreateMutexW(None, 1, lock_name(D))
     if ctypes.get_last_error() != 183: Full(D).run()                       # 183: one is running already
     sys.stderr.flush(); os._exit(0)

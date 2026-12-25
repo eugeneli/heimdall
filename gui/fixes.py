@@ -228,7 +228,8 @@ def main(job):
     a, b = out.with_name(out.stem + ".video.part.mp4"), out.with_name(out.stem + ".part.mp4"); last = [0.0]
     if J["codec"] == "av1": os.environ["RENDER_CODEC"], os.environ["SVT_CRF"] = "av1", str(J["crf"])
 
-    import ctypes; ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)      # no sleep until this process ends
+    if sys.platform == "darwin": import platform_mac; platform_mac.Awake()(True)
+    else: import ctypes; ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)      # no sleep until this process ends
 
     def tick(d, t):
         if time.time() - last[0] > .3: last[0] = time.time(); send("progress", done=d, total=t)

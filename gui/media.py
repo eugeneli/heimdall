@@ -270,6 +270,9 @@ class Sound:
             if c: c.close()
 
 
+if sys.platform == "darwin": import platform_mac; Sound = platform_mac.sound(Sound)
+
+
 def probe(path):
     """what the window shows at once (no packet scan): a dict, or raises"""
     with av.open(str(path)) as c:

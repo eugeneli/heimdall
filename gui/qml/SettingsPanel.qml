@@ -34,7 +34,7 @@ Rectangle {
                     id: facts; x: 13; y: 11; width: parent.width - 26; spacing: 6
                     Item { width: parent.width; height: 18; Label { text: "Render time"; color: Theme.dim } Label { text: App.renderTime; font.weight: Font.DemiBold; anchors.right: parent.right } }
                     Item { width: parent.width; height: 18; Label { text: "Disk space"; color: Theme.dim } Label { text: App.diskText; anchors.right: parent.right } }
-                    Item { width: parent.width; height: 18; Label { text: "GPU memory"; color: Theme.dim } Label { text: App.memoryText; anchors.right: parent.right } }
+                    Item { width: parent.width; height: 18; Label { text: Qt.platform.os === "osx" ? "Memory" : "GPU memory"; color: Theme.dim } Label { text: App.memoryText; anchors.right: parent.right } }
                     LimitSlider { width: parent.width; visible: !!App.limitInfo.ok }
                     Item {
                         width: parent.width; height: 32; visible: App.engineLoaded

@@ -14,6 +14,9 @@ from render import Render
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get("UPSCALER_DATA_DIR") or Path(os.environ.get("LOCALAPPDATA", str(ROOT))) / "Upscaler")
+MAC = sys.platform == "darwin"
+if MAC: import platform_mac as PM
+if MAC and not os.environ.get("UPSCALER_DATA_DIR"): DATA = PM.DATA
 HIDDEN, LOW = 0x08000000, 0x00004000          # no console window; below normal priority
 IDLE_UNLOAD_S = 300
 # helpers: a hidden console
@@ -64,6 +67,7 @@ def cards():
 def read_gpu():
     """the card the model runs on: the one CUDA_VISIBLE_DEVICES names, else the best. With several cards, or a name that no card has any
     more (data/gpu.json of a PC whose card was replaced), the variable is set: the engine must take the same one"""
+    if MAC: return PM.gpu()
     L, want = cards(), os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")[0].strip()
     if not L: return dict(name="", total=0, free=0)
     g = next((c for c in L if want.startswith("GPU-") and c["uuid"].startswith(want)), None)
@@ -98,9 +102,10 @@ class Process(QObject):
 
     def __init__(self, args, log, low=False):
         super().__init__(); self.log = open(log, "a", encoding="utf8")
+        how = dict(start_new_session=True) if MAC else dict(creationflags=HIDDEN | (LOW if low else 0))
         self.p = subprocess.Popen([PYTHON, "-I", "-X", "utf8", *map(str, args)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=self.log, text=True, encoding="utf8", creationflags=HIDDEN | (LOW if low else 0), cwd=str(ROOT))
-        self.group = JobObject(int(self.p._handle)); threading.Thread(target=self._read, daemon=True).start()
+                                  stderr=self.log, text=True, encoding="utf8", cwd=str(ROOT), **how)
+        self.group = PM.Group(self.p.pid) if MAC else JobObject(int(self.p._handle)); threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
         try:
@@ -135,6 +140,7 @@ KERNELS = Path(os.environ.get("TRITON_CACHE_DIR") or DATA / "kernels")
 
 def kernel_state():
     """what the kernels depend on: the compiler, the card and the kernels' code (not the driver). Another value: they are stale"""
+    if MAC: return "mac"                                                       # nothing to build per video size there
     from importlib import metadata
     h = hashlib.sha1()
     for name in ("triton", "triton-windows"):
@@ -248,6 +254,7 @@ class App(QObject):
 
     def _dialog(self, window, title, save):
         """Windows' own open dialog, or with a suggested path the one for saving"""
+        if MAC: return PM.dialog(title, save, VIDEO)
         D, P, W = wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR
 
         class OFN(ctypes.Structure):
@@ -790,7 +797,7 @@ class App(QObject):
 
     def _build(self):
         """on startup and when a video is opened: build what is missing or stale, then give the GPU memory back"""
-        if self.build or self.job or self.render.busy() or not self.gpu["total"]: return
+        if MAC or self.build or self.job or self.render.busy() or not self.gpu["total"]: return
         if self.kernel_state is None: self.build_timer.start(500); return
         k = self._build_key()
         if not k: return

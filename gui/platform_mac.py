@@ -1,0 +1,186 @@
+"""What the window and its helper processes ask macOS for: the counterparts of the Windows calls in app.py, render.py, full.py, live.py and media.py.
+No torch, no Qt."""
+import ctypes, fcntl, functools, mmap, os, signal, subprocess, sys, tempfile, threading, time
+from pathlib import Path
+
+import numpy as np
+
+GB = 2 ** 30
+DATA = Path.home() / "Library" / "Application Support" / "Heimdall" / "data"
+
+
+# ============================================================================================== the Mac
+@functools.lru_cache(None)
+def _chip(): return subprocess.run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip()
+
+
+def gpu():
+    """as app.read_gpu(): the memory is the Mac's own, shared by everything. free: what programs could get without swapping"""
+    total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"); page, n = os.sysconf("SC_PAGE_SIZE"), {}
+    for l in subprocess.run(["/usr/bin/vm_stat"], capture_output=True, text=True).stdout.splitlines()[1:]:
+        k, _, v = l.partition(":"); v = v.strip().rstrip("."); n[k.strip('" ')] = int(v) if v.isdigit() else 0
+    free = sum(n.get(k, 0) for k in ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable")) * page
+    return dict(name=_chip() if os.uname().machine == "arm64" else "", total=total / GB, free=min(total, free) / GB)
+
+
+# ============================================================================================== processes
+class Group:
+    """a helper process and all its children (it leads a process group of its own). Its own end when the window is gone comes from its closed stdin"""
+    def __init__(self, pid): self.pid = pid
+    def release(self): self.pid = None                                        # they outlive this window
+
+    def end(self):
+        p, self.pid = self.pid, None
+        if p:
+            try: os.killpg(p, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError): pass
+
+
+def lock(path):
+    """an open file if nobody else holds this lock, else None. It is free again when the process ends, however it ends"""
+    path = Path(path); path.parent.mkdir(parents=True, exist_ok=True); f = open(path, "a")
+    try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); return f
+    except OSError: f.close(); return None
+
+
+def render_lock(folder): return Path(folder) / "render.lock"
+
+
+def locked(path):
+    if not Path(path).exists(): return False
+    f = lock(path)
+    if f: f.close()
+    return f is None
+
+
+class Awake:
+    """no idle sleep while on; ends with this process"""
+    p = None
+
+    def __call__(self, on):
+        if on and self.p is None: self.p = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL)
+        elif not on and self.p: self.p.kill(); self.p.wait(); self.p = None
+
+
+def shared_memory(name, size):
+    """the same memory for every process that asks for this name: a file in the user's own temporary folder, as large as what was written"""
+    p = Path(tempfile.gettempdir()) / ("heimdall_" + name.split("\\")[-1]); fd = os.open(p, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if os.fstat(fd).st_size < size: os.ftruncate(fd, size)
+        return mmap.mmap(fd, size)
+    finally: os.close(fd)
+
+
+# ============================================================================================== files
+def volume(path):
+    """the name of the disk a file or folder is on"""
+    p = Path(path).resolve()
+    while not os.path.ismount(p): p = p.parent
+    return p.name or "the Mac's disk"
+
+
+def show_file(path): subprocess.Popen(["/usr/bin/open", "-R", str(path)])
+
+
+def dialog(title, save, kinds):
+    """the system's open panel, or with a suggested path the one for saving"""
+    from AppKit import NSApp, NSModalResponseOK, NSOpenPanel, NSSavePanel
+    from Foundation import NSURL
+    NSApp.activateIgnoringOtherApps_(True)
+    if save:
+        p = NSSavePanel.savePanel(); p.setNameFieldStringValue_(save.name); p.setDirectoryURL_(NSURL.fileURLWithPath_(str(save.parent)))
+        p.setAllowedFileTypes_(["mp4"])
+    else: p = NSOpenPanel.openPanel(); p.setCanChooseDirectories_(False); p.setAllowsMultipleSelection_(False); p.setAllowedFileTypes_([k.split(".")[-1] for k in kinds]); p.setAllowsOtherFileTypes_(True)
+    p.setMessage_(title)
+    return str(p.URL().path()) if p.runModal() == NSModalResponseOK else None
+
+
+# ============================================================================================== sound
+class _Format(ctypes.Structure):
+    _fields_ = [("rate", ctypes.c_double)] + [(k, ctypes.c_uint32) for k in ("id", "flags", "packet", "frames", "frame", "channels", "bits", "zero")]
+
+
+class _Buffer(ctypes.Structure):
+    _fields_ = [("capacity", ctypes.c_uint32), ("data", ctypes.c_void_p), ("size", ctypes.c_uint32), ("user", ctypes.c_void_p), ("pcap", ctypes.c_uint32), ("pdesc", ctypes.c_void_p), ("pcount", ctypes.c_uint32)]
+
+
+class _Time(ctypes.Structure):
+    _fields_ = [("sample", ctypes.c_double), ("host", ctypes.c_uint64), ("scalar", ctypes.c_double), ("clock", ctypes.c_uint64), ("smpte", ctypes.c_byte * 24), ("flags", ctypes.c_uint32), ("zero", ctypes.c_uint32)]
+
+
+_DONE = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(_Buffer))
+
+
+@functools.lru_cache(None)
+def _audio():
+    A = ctypes.CDLL("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox"); P, B = ctypes.c_void_p, ctypes.POINTER(_Buffer)
+    for name, *args in (("AudioQueueNewOutput", P, _DONE, P, P, P, ctypes.c_uint32, P), ("AudioQueueAllocateBuffer", P, ctypes.c_uint32, P), ("AudioQueueEnqueueBuffer", P, B, ctypes.c_uint32, P),
+                        ("AudioQueueStart", P, P), ("AudioQueueDispose", P, ctypes.c_ubyte), ("AudioQueueGetCurrentTime", P, P, P, P)):
+        getattr(A, name).argtypes = args; getattr(A, name).restype = ctypes.c_int32
+    return A
+
+
+class Speaker:
+    """16-bit stereo blocks to the sound device. write() waits while all blocks are still to be played"""
+
+    def __init__(self, rate, block, blocks):
+        self.A, self.size = _audio(), block * 4; self.free, self.stop = threading.Semaphore(0), threading.Event(); self.idle, self.n, self.going = [], blocks, False
+        f = _Format(rate, 0x6C70636D, 0xC, 4, 1, 4, 2, 16, 0); q = ctypes.c_void_p()                    # linear PCM, signed, packed
+
+        def done(_, __, b): self.idle.append(b.contents.data); self.at[b.contents.data] = b; self.free.release()
+        self.done, self.at = _DONE(done), {}                                  # (kept: the system calls it from a thread of its own)
+        if self.A.AudioQueueNewOutput(ctypes.byref(f), self.done, None, None, None, 0, ctypes.byref(q)): raise OSError("no sound device")
+        self.q = q
+        for _ in range(blocks):
+            b = ctypes.POINTER(_Buffer)()
+            if self.A.AudioQueueAllocateBuffer(q, self.size, ctypes.byref(b)): raise OSError("no memory for sound")
+            self.at[b.contents.data] = b; self.idle.append(b.contents.data); self.free.release()
+
+    def write(self, y, stopped):
+        """y: (block, 2) int16. False if stopped() says so first"""
+        while not self.free.acquire(timeout=.02):
+            if stopped(): return False
+        b = self.at[self.idle.pop(0)]; ctypes.memmove(b.contents.data, y.ctypes.data, self.size); b.contents.size = self.size
+        if self.A.AudioQueueEnqueueBuffer(self.q, b, 0, None): raise OSError("sound stopped")
+        if not self.going: self.going = not self.A.AudioQueueStart(self.q, None)
+        return True
+
+    def seconds(self, rate):
+        t = _Time()
+        return t.sample / rate if self.going and not self.A.AudioQueueGetCurrentTime(self.q, None, ctypes.byref(t), None) and t.flags & 1 and t.sample > 0 else None
+
+    def played(self): return len(self.idle) == self.n
+
+    def close(self): self.A.AudioQueueDispose(self.q, 1)
+
+
+def sound(Sound):
+    """media.Sound on Core Audio"""
+    class MacSound(Sound):
+        def seconds(self):
+            with self.lock: return None if not self.h or self.over else self.h.seconds(self.RATE)
+
+        def _run(self):
+            import av
+            c = s = None; stopped = self.stop_.is_set
+            try:
+                c = av.open(self.path)
+                if not c.streams.audio: return
+                a = c.streams.audio[0]; c.seek(int(max(0, self.t + self.start_time - 0.5) * av.time_base), backward=True)
+                s = Speaker(self.RATE, self.BLOCK, self.BLOCKS); rest, L, end = np.zeros((0, 2), np.int16), self._pcm(c, a), False
+                while not stopped() and not end:
+                    while len(rest) < self.BLOCK:
+                        x = next(L, None)
+                        if x is None: end = True; break
+                        rest = np.concatenate([rest, x]) if len(rest) else x
+                    y = rest[:self.BLOCK]; rest = rest[self.BLOCK:]
+                    if len(y) < self.BLOCK: y = np.concatenate([y, np.zeros((self.BLOCK - len(y), 2), np.int16)])
+                    if not s.write(self._loud(y), stopped): break
+                    with self.lock: self.h = s
+                while not stopped() and not s.played(): time.sleep(.02)
+            except Exception as e: print("sound:", repr(e), file=sys.stderr)
+            finally:
+                with self.lock: self.over = True; self.h = None
+                if s: s.close()
+                if c: c.close()
+    return MacSound

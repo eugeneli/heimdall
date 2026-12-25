@@ -282,6 +282,11 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
         f"NaN {st['nan_count']} retries {st['alloc_retries']}" + (f" | through the model {100 * through[0] / max(1, through[1]):.0f}%" if a.skip_frames else ""))
 
 
+if sys.platform == "darwin":                         # Apple Silicon (mac/)
+    from mac_render import render_segment, setup_engine
+    from mac_faces import Mixer; FX.Mixer = Mixer
+
+
 def wait_faces(d, A, B):
     """the face weights of segment [A, B), written by the scan thread of the main process (it runs ahead of the GPU)"""
     f, err, t, said = d / f"fw_{A}_{B}.json", d / "fw_error.txt", time.time(), False

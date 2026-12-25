@@ -17,6 +17,6 @@ QtObject {
     readonly property color blue: "#378add"
     readonly property color amber: "#ef9f27"
     readonly property color fixed: "#97c459"
-    readonly property string font: "Segoe UI"
+    readonly property string font: Qt.platform.os === "osx" ? Qt.application.font.family : "Segoe UI"
     readonly property int size: 13
 }
