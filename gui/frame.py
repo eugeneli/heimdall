@@ -22,7 +22,7 @@ def can_drag(w, x, y):
     while True:
         c = it.childAt(p.x(), p.y())
         if c is None: return True
-        if c.property("isControl"): return False                              # buttons and the like
+        if c.property("isControl"): return False
         p = c.mapFromItem(it, p); it = c
 
 
@@ -50,7 +50,7 @@ class Frame(QAbstractNativeEventFilter):
             return True, 0                                                       # no frame: all of the window is ours
         if m.message == NCHITTEST:
             x, y = ctypes.c_short(m.lParam & 0xFFFF).value, ctypes.c_short((m.lParam >> 16) & 0xFFFF).value; r = W.RECT(); U.GetWindowRect(self.hwnd, ctypes.byref(r))
-            if U.IsZoomed(self.hwnd): r.left += self._frame(); r.top += self._frame()      # its picture starts inside the frame, see above
+            if U.IsZoomed(self.hwnd): r.left += self._frame(); r.top += self._frame()
             else:
                 b = self._frame(); l, t, rt, bt = x < r.left + b, y < r.top + b, x >= r.right - b, y >= r.bottom - b
                 e = {(1, 1, 0, 0): TOPLEFT, (0, 1, 1, 0): TOPRIGHT, (1, 0, 0, 1): BOTTOMLEFT, (0, 0, 1, 1): BOTTOMRIGHT, (1, 0, 0, 0): LEFT, (0, 0, 1, 0): RIGHT, (0, 1, 0, 0): TOP, (0, 0, 0, 1): BOTTOM}.get((l, t, rt, bt))

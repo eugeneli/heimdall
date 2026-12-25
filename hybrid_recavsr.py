@@ -83,7 +83,7 @@ class Reader(R.Reader):
                 from av.filter import Graph
                 g = self._g = Graph(); self._i = 0
                 self._b = g.add_buffer(width=f.width, height=f.height, format=f.format, time_base=Fraction(1, 1000))
-                # test hooks (2026-12-16): DEBLOCK_ARGS = the filter's options; DEBLOCK_SHIFT = "x,y" pixels of padding that put
+                # for tests: DEBLOCK_ARGS = the filter's options; DEBLOCK_SHIFT = "x,y" pixels of padding that put
                 # a shifted block grid (e.g. a source cropped after compression) on the filter's 8x8 grid, cropped off after
                 args = os.environ.get("DEBLOCK_ARGS", "filter=weak:block=8:alpha=0.09:beta=0.05:planes=1")
                 sx, sy = (int(v) for v in os.environ.get("DEBLOCK_SHIFT", "0,0").split(","))
@@ -137,7 +137,7 @@ class Fixer:
 
 
 class StageProf:
-    """RENDER_PROF=1 (2026-12-17): per-stage GPU time (CUDA events on the main stream, read at the end) and host time
+    """RENDER_PROF=1: per-stage GPU time (CUDA events on the main stream, read at the end) and host time
     (launch + any blocking wait) for the render loop. Off: a no-op context, nothing recorded."""
     def __init__(s, torch, on):
         s.t, s.on, s.ev, s.host = torch, on, {}, {}
@@ -214,7 +214,7 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
     part = str(out) + ".part.mp4"
     writer = R.Writer(rt, part, ow, oh, info["fps"], a.preset, a.crf, "yuv420p10le", batch=batch)
     mix = None
-    if getattr(a, "face_dir", None):                     # faces blended into the planes right before the encode
+    if getattr(a, "face_dir", None):
         Wf = wait_faces(a.face_dir, A, B)
         if Wf:
             mix = FX.Mixer(torch, rt.F, dev, Fixer, wh, (ow, oh), Wf, a.external, a.span)
@@ -227,7 +227,7 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
     gc.collect(); torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats(dev)
     r0 = torch.cuda.memory_stats(dev).get("num_alloc_retries", 0); sec = dict(R=0.0, T=0.0); frames = dict(R=0, T=0); cut = {x for x, _ in shots}
     cpr = None
-    if os.environ.get("RENDER_PROF") == "2":           # cProfile of the main render thread (host time by call), 2026-12-17
+    if os.environ.get("RENDER_PROF") == "2":           # cProfile of the main render thread
         import cProfile; cpr = cProfile.Profile(); cpr.enable()
     with torch.inference_mode(), torch.cuda.device(dev):
         ra.mc_lock = a.mc_lock
@@ -259,7 +259,7 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
 
         def finish(g, x, p):                     # g: source frame, x: the model's (3,h,w) frame of piece p
             with pr("resize+tone"):
-                if size != esize: x = rt.FP.lanczos_f32(x[None], mh, mw)[0]   # banded Lanczos: 1.5 -> 0.15 ms/frame, = rt.resize to 4e-7
+                if size != esize: x = rt.FP.lanczos_f32(x[None], mh, mw)[0]   # = rt.resize to 4e-7, 10x faster
                 o = S(g - A); x = fix.tone(x, o)
                 if keep is not None: x = keep(x, o, rd0.blocks[g - A])
             with pr("post (staticlock, grain, encode handoff)"): emit(g, x, p)
@@ -268,7 +268,7 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
         def end(i): e = P[i][1]; return e if (e == B or e in cut) else min(e + OV, P[i + 1][1])
         skipper = {}; through = [0, 0]           # --skip-frames: frames through the model, of all (the overlaps count twice)
         if a.skip_frames: import hybrid_skip as SK; graphs = SK.prepare(wh[1], wh[0], eh, ew, R.GRAPHS)
-        def check_piece(i):                      # starts checking the first frames of piece i
+        def check_piece(i):
             if i < len(P) and P[i][2] == "R" and i not in skipper: skipper[i] = SK.Skipper(store, P[i][0] - A, end(i) - P[i][0], graphs); skipper[i].ahead(SK.AHEAD)
         for i, p in enumerate(P):
             ts = time.perf_counter(); s, e, kind = p; e2 = end(i); assert e2 == e or 0 < e2 - e <= OV      # a next piece shorter than OV is crossfaded whole
@@ -283,8 +283,8 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
                     emit(g, x, p)
             else:
                 if keep is not None: keep.reset()
-                if eng is None: eng = FC.Engine(rt.model, H, W, 42, dev)        # built once per segment,
-                else: eng.reset(42)                                              # then reset per piece: same output, no gc (80 ms)
+                if eng is None: eng = FC.Engine(rt.model, H, W, 42, dev)        # built once per segment, then reset per piece
+                else: eng.reset(42)
                 if a.skip_frames: check_piece(i); skip_piece(rt, eng, skipper.pop(i), lambda: check_piece(i + 1), esize, pr, lambda j, x: finish(A + j, x, p), through)
                 else:
                     for start, valid, block in rt.block_schedule(e2 - s):
@@ -341,7 +341,7 @@ def scan_faces_ahead(a, info, scan, plan, segs, job, work, ready=None, before=No
 
     def run():
         try:
-            for s in segs:                                           # while the pose pass runs: raw scans only
+            for s in segs:
                 if ready is None or ready.is_set(): break
                 if (work / f"fw_{s['a']}_{s['b']}.json").exists() or job.ok_file(s).exists(): continue
                 try: FX._scan_dense(a.input, scan["frames"], skip, s["a"], s["b"], work)
@@ -351,16 +351,16 @@ def scan_faces_ahead(a, info, scan, plan, segs, job, work, ready=None, before=No
                 f = work / f"fw_{s['a']}_{s['b']}.json"
                 if f.exists() or job.ok_file(s).exists(): continue
                 # next to the render, 8 detector processes cost it ~25% (2 cost ~3%; CPU priority does not help): 2, unless the
-                # render is about to need this segment (2026-12-16)
+                # render is about to need this segment
                 FX.SCAN_THREADS = None if k - sum(job.ok_file(x).exists() for x in segs) <= 1 else SCAN_THREADS_BESIDE
                 if before: before(s)
-                for t in (1, 2, 3):                                  # the Windows face detector fails once in a while
+                for t in (1, 2, 3):
                     try: W = FX.segment_weights(a.input, scan["frames"], skip, s["a"], s["b"], scan["cuts"], info["width"], work, None if a.no_pose else False); break
                     except Exception as e:
                         if t == 3: raise
                         say(f"  face scan of [{s['a']}, {s['b']}) failed ({e!r}), trying again"); time.sleep(10)
-                if a.mc_lock == "auto": HM.segment_motion(a.input, s["a"], s["b"], scan["cuts"], work)   # before fw_: the worker
-                tmp = f.with_suffix(".tmp"); tmp.write_text(json.dumps(W if blend else {})); os.replace(tmp, f)                # reads both
+                if a.mc_lock == "auto": HM.segment_motion(a.input, s["a"], s["b"], scan["cuts"], work)
+                tmp = f.with_suffix(".tmp"); tmp.write_text(json.dumps(W if blend else {})); os.replace(tmp, f)                # last: the worker reads the motion once this is there
         except Exception as e:
             err.write_text(repr(e)); raise
     th = threading.Thread(target=run, daemon=True); th.start(); return th
@@ -433,9 +433,9 @@ def main():
         work.mkdir(exist_ok=True); (work / "plan.json").write_text(json.dumps(plan)); job = RR.Job(work, segs); fails = 0
         (work / "scan.json").write_text(json.dumps(scan))
         import threading; ready = threading.Event()
-        if not a.no_face_blend: scan_faces_ahead(a, info, scan, plan, segs, job, work, ready)   # CPU face scan starts now
+        if not a.no_face_blend: scan_faces_ahead(a, info, scan, plan, segs, job, work, ready)
         try:
-            if not (a.no_face_blend or a.no_pose):               # its own GPU pass, before the render (not next to it)
+            if not (a.no_face_blend or a.no_pose):               # its own GPU pass, before the render
                 say("pose pass (heads the face detector misses)..."); HP.ensure(a.input, A, None if B == total else B)
         finally: ready.set()
         while todo := job.todo():
@@ -451,7 +451,7 @@ def main():
                         if job.stats(s).exists() and not job.ok_file(s).exists() and job.accept(s): done0[0] += s["b"] - s["a"]
                     if done0[0]: say(f"  PROGRESS {done0[0]}/{left} frames, ETA {U.hms((time.time() - t1) / done0[0] * (left - done0[0]))}")
             os.environ["TRITON_DEFAULT_FP_FUSION"] = "1"
-            os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")   # peak 9.82 -> 9.71 GB, same speed (2026-12-16)
+            os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")   # a slightly lower peak, same speed
             rc = RR.run_child([sys.executable, "-I", "-X", "utf8", str(Path(__file__).resolve()), *sys.argv[1:], "--worker", str(J)], work / "render.log", line)
             fails = fails + 1 if len(job.todo()) == len(todo) else 0
             if fails >= 2: sys.exit(f"renderer keeps failing (code {rc}); see {work / 'render.log'}")

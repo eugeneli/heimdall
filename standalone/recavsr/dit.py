@@ -212,7 +212,7 @@ class LQProj(nn.Module):
         self.norm2 = ChannelRMSNorm(hidden2, 1e-6, device, dtype)
         self.out_proj = ops.Linear(hidden2, dim, device=device, dtype=dtype)
 
-    chunk = 0  # input frames per pass, 0 for the whole block; the node sets it when the full-size maps don't fit
+    chunk = 0  # input frames per pass, 0 for the whole block
 
     def forward(self, video, state):
         # causal along time, so a few frames at a time give the same tokens with a fraction of the full-size maps

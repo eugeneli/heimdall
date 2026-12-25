@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory() as t:
             if seek: c.seek(0, stream=v, backward=True)
             L = [luma(x) for x in c.decode(v)]
         ok(len(L) == N - 5 and np.array_equal(L[0], L[25]) and not np.array_equal(L[25], L[26]), ("cut", seek, len(L)))
-    ok(U.scan(d, Path(t), quiet=True, nproc=2)["frames"] == N - 5, "cut scan")
+    ok(U.scan(d, Path(t), nproc=2)["frames"] == N - 5, "cut scan")
     f = Path(t) / "vfr.mkv"; T = [round(i * 1000 / 29.97) for i in range(40)] + [2000 + 100 * i for i in range(10)] + [3000 + 17 * i for i in range(40)]      # 30, 10, then 60 fps
     with av.open(str(f), "w") as c:
         s = c.add_stream("libx264", rate=30); s.width, s.height, s.pix_fmt = W, H, "yuv420p"; s.codec_context.time_base = Fraction(1, 1000)

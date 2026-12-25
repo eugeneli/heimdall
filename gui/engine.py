@@ -3,7 +3,7 @@ code (hybrid_recavsr.render_segment), so a preview is what the full render would
 
   python -I -X utf8 gui/engine.py DATA_DIR        started by the window; messages are one JSON object per line
 
-It ends when its stdin closes, so it can never outlive the window. Everything the pipeline prints goes to stderr (engine.log).
+It ends when its stdin closes. Everything the pipeline prints goes to stderr (engine.log).
 """
 import json, os, sys, threading, time
 from pathlib import Path
@@ -39,7 +39,7 @@ def pipeline_args(H, src, out, size, S, worker, crf, extra=()):
     """the window's settings as the arguments of hybrid_recavsr.py"""
     import hybrid_span
     argv = ["x", src, str(out), "--engine-wh", "%dx%d" % tuple(size), "--out-wh", "%dx%d" % tuple(S["output"]), "--crf", str(crf), "--mc-lock", S["steady"], "--tone-anchor", str(S["match"]),
-            "--keep-detail", S.get("detail", "off"), "--grain", S.get("grain", "off"),                           # no key: a render begun before the setting existed
+            "--keep-detail", S.get("detail", "off"), "--grain", S.get("grain", "off"),
             "--tilted", "upright" if S["tilted"] == "on" else "off", "--worker", str(worker), *extra]
     if S["small_faces"] == "span" and hybrid_span.MODEL.exists(): argv.append("--span")
     if not S["deblock"]: argv.append("--no-deblock")
@@ -102,7 +102,7 @@ class Engine:
         if not torch.cuda.is_available(): raise Problem("No NVIDIA GPU with a working driver was found.")
         self.rt = R.Runtime(); self.torch = torch
         import hybrid_recavsr, hybrid_facefix, hybrid_faces
-        if hybrid_faces.CV not in sys.path: sys.path.append(hybrid_faces.CV)      # OpenCV
+        if hybrid_faces.CV not in sys.path: sys.path.append(hybrid_faces.CV)
         self.H, self.FX, self.R = hybrid_recavsr, hybrid_facefix, R
         self.writer_class, self.reader_class = R.Writer, hybrid_recavsr.Reader
 
@@ -149,7 +149,7 @@ class Engine:
                 try: r = self.render(m, S, size)
                 except self.torch.OutOfMemoryError: self.settle()
                 if r:
-                    if self.lean: self.tight.add((size, wh, self.skip, m["memory_gb"]))       # no need to fail there again
+                    if self.lean: self.tight.add((size, wh, self.skip, m["memory_gb"]))
                     break
                 self.clean()                                                   # (only now nothing holds on to the broken-off render any more)
                 if k == len(tries) - 1: raise Problem("Not enough GPU memory. Close other programs or raise the limit in Settings.")
@@ -218,7 +218,6 @@ class Engine:
             b = min(last, max(max(a, r) + SK.FIRST, f1 + 9 + more))
         if last - b < 4: b = last
         inner = [c for c in cuts if a < c < b]
-        # face scan and routing of these frames
         FX.LO, FX.HI = S["face_limit"]; small = S["small_faces"] != "ai"; faces = work / f"faces_{a}_{b}"; faces.mkdir(exist_ok=True); U.drop_broken(faces)
         W, plan, skip = {}, None, np.zeros(n, bool); a_s = [x for x in [s] + [c for c in cuts if c > s] if x < b]; ends = [c for c in cuts if c >= b][:1] or [n]
         edges = a_s + ends
@@ -286,7 +285,7 @@ class Engine:
         n = m["total"]; idx, F, th = FX._scan_dense(src, n, np.zeros(n, bool), lo, hi, d); r = wh[0] / wc; keep, auto = [], False
         for f0, f1, z, t, c, pa, *q in FX.tilted(idx, F, FX.track(idx, F, th, [lo, hi], wc), 24, 400, 20, wh=(wc, hc)):
             pa = [[i, x * r, y, s] for i, x, y, s in pa]; x = np.array(pa); k = x[:, 0].astype(int) - lo
-            if np.mean((np.abs(x[:, 1] - P[k, 0]) < P[k, 2] / 2) & (np.abs(x[:, 2] - P[k, 1]) < P[k, 3] / 2)) < .5: continue        # another face
+            if np.mean((np.abs(x[:, 1] - P[k, 0]) < P[k, 2] / 2) & (np.abs(x[:, 2] - P[k, 1]) < P[k, 3] / 2)) < .5: continue
             if S["tilted"] == "on" and S["face_limit"][1] <= z <= 130 and t >= 35 and q[1] < .25: auto = True; continue
             keep.append((f0, f1, z, t, [c[0] * r, c[1], c[2] * r, c[3]], pa, *q))
         ew, eh = m["size"]; FC = rt.FC; a = pipeline_args(H, src, m["out"], m["size"], S, d / "job.json", 14); a.resident = self.resident(m["size"], wh, m["memory_gb"])

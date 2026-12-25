@@ -63,7 +63,7 @@ def first():
     """one window per data folder: a second one would share its project files and the GPU. Shows the first one instead"""
     import ctypes, hashlib, app as A
     U, K = ctypes.windll.user32, ctypes.WinDLL("kernel32", use_last_error=True); name = "Local\\upscaler_window_" + hashlib.sha1(str(A.DATA.resolve()).lower().encode()).hexdigest()[:12]
-    K.CreateMutexW(None, 0, name)                                # (Windows closes it with the process)
+    K.CreateMutexW(None, 0, name)
     if ctypes.get_last_error() != 183: return True
     F = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
 

@@ -191,7 +191,7 @@ def watch(names, stop):
     site = Path(sysconfig.get_paths()["purelib"]); start = time.time(); shown = None
     while not stop.wait(.5):
         try: done = {norm(d.name.split("-")[0]) for d in site.glob("*.dist-info") if d.stat().st_mtime >= start - 1}
-        except OSError: continue                                 # a folder pip is just replacing
+        except OSError: continue
         k = next((i for i, n in enumerate(names) if norm(n) not in done), len(names) - 1)
         if k != shown and not stop.is_set(): shown = k; say("text", text=f"Installing {names[k]} ({k + 1} of {len(names)})", busy=True)
 
@@ -214,9 +214,9 @@ def fetch(name, rel, url, size, sha, after=0):
                 there = r.headers.get("Content-Range") or ""; rest = r.status == 206 and there.startswith(f"bytes {have}-")
                 total = there.rsplit("/", 1)[-1] if r.status == 206 else r.headers.get("Content-Length")
                 if (total or "").isdigit() and int(total) != size or (r.headers.get("Content-Type") or "").startswith("text/"):
-                    raise lost("something else came back, maybe a login page")        # (the part stays as it is)
+                    raise lost("something else came back, maybe a login page")
                 if have and not rest:
-                    have = 0; h = hashlib.sha256()                                    # the server ignored the resume: start over
+                    have = 0; h = hashlib.sha256()
                 with open(part, "ab" if have else "wb") as f:
                     for b in iter(lambda: r.read(1 << 20), b""):
                         if have + len(b) > size: raise Stop(f"The {name} arrived damaged. Try again.")

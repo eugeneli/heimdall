@@ -23,7 +23,7 @@ STD_FPS = [Fraction(24000, 1001), Fraction(24), Fraction(25), Fraction(30000, 10
 
 
 def video_copy_stream(o, v):
-    """an output stream for copying v's packets. AV1 (RENDER_CODEC=av1, 2026-12-18): PyAV looks for an encoder named
+    """an output stream for copying v's packets. AV1 (RENDER_CODEC=av1): PyAV looks for an encoder named
     after the decoder (libdav1d) and fails, so the stream is made without a codec (packets are copied anyway)."""
     try:
         return o.add_stream_from_template(v)
@@ -87,7 +87,7 @@ def drop_broken(folder):
         try: json.loads(f.read_bytes()) if f.suffix == ".json" else np.load(f, mmap_mode="r")
         except (ValueError, EOFError):
             say(f"{f.name} is damaged and will be made again"); f.unlink()
-            if f.name.startswith(("tilted_", "risky_")): f.with_name("fw_" + f.name.split("_", 1)[1]).unlink(missing_ok=True)      # (made together)
+            if f.name.startswith(("tilted_", "risky_")): f.with_name("fw_" + f.name.split("_", 1)[1]).unlink(missing_ok=True)
         except OSError: pass
 
 
@@ -106,7 +106,7 @@ def find_cuts(d, h):
     return cuts
 
 
-def scan(src, cache_dir=None, quiet=False, nproc=None, on=None):
+def scan(src, cache_dir=None, nproc=None, on=None):
     """Whole-video frame count and scene cuts, cached in scan_cache/. Workers that finished before a break are not run again.
     on(part): called about once a second with how much is done (0..1)"""
     src = str(Path(src).resolve())
@@ -121,7 +121,7 @@ def scan(src, cache_dir=None, quiet=False, nproc=None, on=None):
     say(f"scanning source for frame count and scene cuts (once, {nproc} parallel decoders)...")
     c = av.open(src)
     v = c.streams.video[0]
-    pk = sorted((p.pts, p.is_keyframe) for p in deinterlace.shown(c, v))   # packet scan, no decode
+    pk = sorted((p.pts, p.is_keyframe) for p in deinterlace.shown(c, v))
     tb = v.time_base
     c.close()
     n, t0 = len(pk), float(pk[0][0] * tb)

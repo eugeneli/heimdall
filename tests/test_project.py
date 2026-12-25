@@ -1,6 +1,6 @@
 """The work on a video must survive accidents: a failed file check, a damaged project file, another video opened too soon, a pause.
 A hidden window, no GPU work, a few seconds:  python -I -X utf8 tests/test_project.py"""
-import json, os, sys, tempfile, time
+import os, sys, tempfile, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]; sys.dont_write_bytecode = True; t = tempfile.mkdtemp()

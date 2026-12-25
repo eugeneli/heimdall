@@ -74,7 +74,7 @@ def whole(P, T):
     """the times of whole frames among sorted times P, some of which are those of second halves; T: from one frame to the next"""
     import numpy as np
     out, last = [], None
-    for p in P.tolist():                                       # (plain numbers: 13 times faster)
+    for p in P.tolist():
         if last is None or p - last > .75 * T: out.append(p); last = p
     return np.array(out, np.int64)
 
@@ -102,7 +102,7 @@ class Packet:
 class Video:
     """the video stream with the new frame rate; anything else is the real stream's"""
     def __init__(self, v, k, fill=None):
-        self.__dict__.update(real=v, k=k, n=fill and fill["n"], rate=Fraction(fill["fps"] if fill else v.average_rate or v.guessed_rate or 25)); self.__dict__["half"] = round(1 / self.rate / v.time_base)      # (times count in half ticks: half a frame)
+        self.__dict__.update(real=v, k=k, n=fill and fill["n"], rate=Fraction(fill["fps"] if fill else v.average_rate or v.guessed_rate or 25)); self.__dict__["half"] = round(1 / self.rate / v.time_base)
 
     def __getattr__(self, n): return getattr(self.real, n)
     def __setattr__(self, n, x): setattr(self.real, n, x)
@@ -140,7 +140,7 @@ class Container:
         if not self.fill: yield from ((p.pts, p.dts, p.is_keyframe) for p in self.c.demux(self.v.real) if not p.is_discard); return
         n, seen, low = self.fill["n"], set(), 0 if self.sought is None else None
         for p in self.c.demux(self.v.real):
-            if p.pts is None or p.is_discard: continue                # (discard: before the start of a video that was cut without encoding it again)
+            if p.pts is None or p.is_discard: continue
             s = self._slot(p.pts)
             if low is None: low = s
             if not 0 <= s < n or s in seen or s < low: continue

@@ -2,7 +2,7 @@
   python -I -X utf8 gui/analyse.py VIDEO FOLDER
 1. index.npy: the timestamp of every frame (exact frame numbers)   2. timing and interlacing   3. scene cuts (scan_<key>.json)
 4. faces in about one frame per two seconds (faces_<key>.json): the spots to check, and what a full render needs first
-Prints one JSON object per line: index, jump, timing, interlaced, cuts, faces, scanned, failed. Ends with its stdin, so it never outlives the window."""
+Prints one JSON object per line: index, jump, timing, interlaced, cuts, faces, scanned, failed. Ends when its stdin closes."""
 import json, os, sys, threading
 from fractions import Fraction
 from pathlib import Path
@@ -60,7 +60,7 @@ def interlaced(src, P):
             it = c.decode(v)
             while True:
                 try: f = next(it, None)
-                except av.error.InvalidDataError: break                  # damaged there: the other spots tell
+                except av.error.InvalidDataError: break
                 if f is None: break
                 if b is None:
                     b = g.add_buffer(template=v); i = g.add("idet"); s = g.add("buffersink"); b.link_to(i); i.link_to(s); g.configure()
@@ -84,7 +84,7 @@ def main(src, folder):
     if T and (e := D.even(P, tb)):                                 # read through the grid, every frame counts once
         fps = Fraction(e["fps"]); g, holes = D.grid(P, tb, fps); odd = g is None; g = g or e
     send("timing", fields=bool(T), grid=g, even=odd and g is not None, holes=holes)
-    if not src.lower().endswith(".dei"):                           # (that one is being deinterlaced already)
+    if not src.lower().endswith(".dei"):
         try: x, order = interlaced(src, P)
         except Exception as e: print("interlace check failed:", repr(e)); x, order = None, "tff"
         send("interlaced", share=x, order=order)

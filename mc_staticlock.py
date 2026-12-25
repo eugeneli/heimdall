@@ -1,8 +1,7 @@
-"""MC-StaticLock (2026-12-17): optional post-pass on a finished render.
+"""MC-StaticLock: optional post-pass on a finished render.
 
 python mc_staticlock.py SOURCE RENDER OUT [--src-offset N]   (N: the render starts at source frame N, a --start render)
   tested defaults: --tau 10 --tau-l 12; tuning: [--start N] [--frames N] [--radius 4] [--gain-cap 1.3] [--debug]
-Measured (HF instability along true motion): a handheld movie 7.29 -> 4.50 (detail -7%), an outdoor news clip 5.67 -> ~4.3 (detail -5%).
 
 Steadies the render's invented fine luma detail on surfaces that move rigidly (pans, handheld drift):
   1. flow on the SOURCE luma (blurred, sigma 1.2), never on the render: dense pyramid Lucas-Kanade on the GPU,
@@ -464,7 +463,7 @@ def main():
         mc.push(lo, hi.float(), uv)
     mc.end(); out_n = mc.frames; stats = mc.stats
     enc.close()
-    if ain is not None:                       # audio copied unchanged
+    if ain is not None:
         ca = av.open(a.render)
         for pk in ca.demux(ca.streams.audio[0]):
             if pk.dts is None: continue
