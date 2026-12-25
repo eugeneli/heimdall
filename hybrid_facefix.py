@@ -43,7 +43,7 @@ def _scan_dense(src, total, skip, a, b, work, reuse=None):
     c = av.open(src); v = c.streams.video[0]; v.thread_type = "AUTO"; fps = float(U.snap_fps(v))
     idx, th, buf, fut = [], [], [], []; t1 = time.time(); one = a if -(-a // STEP) * STEP >= b else None      # so few frames that none would be looked at: the first one is
     t0 = U.first_pts(src)
-    it = U.deinterlace.frames_at(c, v, round(max(0, a - 30) / fps / v.time_base) + t0, int((a + .49) / fps / v.time_base) + t0) if a else c.decode(v)
+    it = U.frames_from(c, v, fps, t0, a)
     with ThreadPoolExecutor(SCAN_THREADS or max(2, os.cpu_count() // 3)) as ex:
         for f in it:
             i = round(float((f.pts - t0) * v.time_base) * fps)     # frame ordinal also when the stream starts after 0
@@ -190,13 +190,18 @@ def patched(patches, i, y, cuts, fps, st={}):
     return None
 
 
+def to_display(tl, w, wc):
+    """tilted() of the stored frame (wc wide) with x in display pixels (w wide)"""
+    return [(f0, f1, z, t, [c[0] * w / wc, c[1], c[2] * w / wc, c[3]], [[i, x * w / wc, y, q] for i, x, y, q in pa], *r) for f0, f1, z, t, c, pa, *r in tl]
+
+
 def segment_weights(src, total, skip, a, b, cuts, w, work, pose=False):
     """face weights of frames [a, b) (a and b at cuts): the same scan, tracks and weights as this pass over the whole movie"""
     E = [a] + [c for c in cuts if a < c < b] + [b]; idx, faces, th = scan_dense(src, total, skip, a, b, work, pose=pose)
     import av                                                   # faces are found on the stored frame; w is the display width
     with av.open(src) as c: wc = c.streams.video[0].width       # (they differ on non-square-pixel sources, e.g. DVDs)
     tr = track(idx, faces, th, E, wc); tl = tilted(idx, faces, tr, wh=(wc, 10 ** 6))
-    if wc != w: tl = [(f0, f1, z, t, [c[0] * w / wc, c[1], c[2] * w / wc, c[3]], [[i, x * w / wc, y, q] for i, x, y, q in pa], *r) for f0, f1, z, t, c, pa, *r in tl]
+    if wc != w: tl = to_display(tl, w, wc)
     (work / f"tilted_{a}_{b}.json").write_text(json.dumps(tl))
     W = weights(tr, idx, a, b, skip, E)
     if wc != w: W = {i: [(x * w / wc, y, z, q) for x, y, z, q in v] for i, v in W.items()}    # x to display pixels
@@ -226,7 +231,7 @@ class Mixer:
         if self.last != i - 1: self.fix.hold = None               # another face, maybe in another shot
         self.last = i
         if self.ext is None or not (self.ext[1] <= i <= self.ext[2]):
-            r = next(r for r in self.runs if r[0] <= i <= r[1]); self.fix.hold = None
+            r = next(r for r in self.runs if r[0] <= i <= r[1])
             self.ext = [R.Reader(self.external, i, r[1] + 1 - i, (self.hw[1], self.hw[0]), self.torch), i, r[1]]
         while self.ext[1] < i: self.ext[0].get(); self.ext[1] += 1
         self.ext[1] += 1; return self.ext[0].get()
@@ -399,8 +404,7 @@ def main():
     with av.open(a.source) as c: wc = c.streams.video[0].width   # faces are found on the stored frame: x to display pixels, as in segment_weights
     r = wh[0] / wc; tr = track(idx, faces, th, E, wc); ia = np.array(idx); tl = tilted(idx, faces, tr, wh=(wc, wh[1]))
     if r != 1:
-        tl = [(f0, f1, z, t, [c[0] * r, c[1], c[2] * r, c[3]], [[i, x * r, y, q] for i, x, y, q in pa], *q2) for f0, f1, z, t, c, pa, *q2 in tl]
-        tr = [(k0, P * np.array([r, 1, 1]), *q2) for k0, P, *q2 in tr]
+        tl = to_display(tl, wh[0], wc); tr = [(k0, P * np.array([r, 1, 1]), *q2) for k0, P, *q2 in tr]
     (work / f"tilted_{e0}_{e1}.json").write_text(json.dumps(tl))
     if tl: say(f"{len(tl)} tilted face tracks ({HI}-210 px, >= 35 deg) for review: {work / f'tilted_{e0}_{e1}.json'}")
     for path in filter(None, a.add.split(";")):

@@ -13,7 +13,7 @@ def shot_motion(src, a, b, cuts):
     HF.CV in sys.path or sys.path.append(HF.CV); import av, cv2
     E = sorted({c for c in cuts if a < c < b} | {a, b})
     c = av.open(src); v = c.streams.video[0]; v.thread_type = "AUTO"; fps = float(U.snap_fps(v)); st = U.first_pts(src)
-    it = U.deinterlace.frames_at(c, v, round(max(0, a - 30) / fps / v.time_base) + st, int((a + .49) / fps / v.time_base) + st) if a else c.decode(v)
+    it = U.frames_from(c, v, fps, st, a)
     sh = {}; prev = None; win = None; cut = set(E)
     for f in it:
         i = round(float((f.pts - st) * v.time_base) * fps)

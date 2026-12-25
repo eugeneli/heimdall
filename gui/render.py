@@ -68,7 +68,7 @@ class Render(QObject):
         a = self.app; out = Path(out)
         if out.suffix.lower() != ".mp4": out = out.with_name(out.name + ".mp4")
         if out.resolve() == Path(a.path).resolve() or out.exists(): a.notice("engine", "That file exists already. Choose another name."); return
-        st = {k: a.value(k) for k in ("output", "small_faces", "detail", "grain", "steady", "skip", "format", "crf", "tilted", "face_limit", "match", "deblock")}
+        from app import PREVIEW_KEYS; st = {k: a.value(k) for k in ("output", *PREVIEW_KEYS, "format", "crf")}
         need = a.file_gb()
         same = os.path.splitdrive(self.dir)[0].lower() == os.path.splitdrive(out.resolve())[0].lower()      # the parts, then the finished video next to them
         for d, n in [(self.dir, need * (2 if same else 1))] + ([] if same else [(out.parent, need)]):
@@ -214,7 +214,7 @@ class Render(QObject):
         m = self.st.get("measured")
         if not m or m == getattr(self, "_m", None): return
         self._m = m; L = self.app.learned_all.setdefault(m["gpu"], []); L[:] = [x for x in L if x.get("run") != m["run"]][-199:]
-        L.append(dict(run=m["run"], w=m["size"][0], h=m["size"][1], src=m["src"], peak_gb=m["peak_gb"], resident=m.get("resident"), skip=m.get("skip", False), full=True, frames=m["frames"], ms_per_frame=m["ms_per_frame"])); self.app.keep_learned()
+        L.append(S.record(m, run=m["run"], src=m["src"], full=True, frames=m["frames"], ms_per_frame=m["ms_per_frame"])); self.app.keep_learned()
 
     def _look(self, force=False):
         """finished parts and face lists that are new in the render's folder"""

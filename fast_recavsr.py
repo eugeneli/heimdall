@@ -116,9 +116,8 @@ class Reader:
             pts = PTS.get(self.src)
             if pts is None:
                 pts = []
-                for p in c.demux(vs):
-                    if p.pts is not None and not p.is_discard:
-                        pts.append(p.pts)
+                for p in deinterlace.shown(c, vs):
+                    pts.append(p.pts)
                     if len(pts) > self.start + 64:
                         break
                 pts.sort()

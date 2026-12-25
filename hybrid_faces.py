@@ -19,6 +19,15 @@ class NoDetector(RuntimeError): pass
 
 
 def _detect(g):
+    """faces in the pictures g. The Windows detector fails once in a while: three tries"""
+    for k in range(3):
+        try: return _detect_once(g)
+        except NoDetector as e:
+            if k == 2: raise
+            print(repr(e), file=sys.stderr)
+
+
+def _detect_once(g):
     import cv2, numpy as np
     hh, ww = g[0].shape; s = 1000 / max(ww, hh)
     Ms = [cv2.getRotationMatrix2D((ww / 2, hh / 2), a, s) + np.array([[0, 0, C / 2 - ww / 2], [0, 0, C / 2 - hh / 2]]) for a in ANGLES]
@@ -79,7 +88,7 @@ def scan_faces(src, scan, cache, on=None):
             z, ix, t = fut.pop(0); r = z.result(); idx.extend(ix); faces.extend(r); th.extend(t)
             with open(old, "a") as f: f.write(json.dumps(dict(idx=ix, faces=r, thumb=t)) + "\n")
     if first > 2000:                                                # go on from there
-        pts = sorted(p.pts for p in c.demux(v) if p.pts is not None and not p.is_discard); go = pts[first]; i = first - 1; import deinterlace; it = deinterlace.frames_at(c, v, pts[first - 30], go)
+        import deinterlace; pts = sorted(p.pts for p in deinterlace.shown(c, v)); go = pts[first]; i = first - 1; it = deinterlace.frames_at(c, v, pts[first - 30], go)
     else: go, it = None, c.decode(v)
     with ThreadPoolExecutor(5) as ex:
         def submit():
