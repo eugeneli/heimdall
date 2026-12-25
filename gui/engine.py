@@ -197,7 +197,7 @@ class Engine:
             import recavsr_util as U
             i = U.probe(m["file"]); wh = (i["width"], i["height"]); self.learned = m.get("learned", ())
             # each size once more with all of the model waiting in normal memory
-            tries = [(s, lean) for s in sizes for lean in ((False,) if MAC else (False, True)) if not lean or self.resident(s, wh, m["memory_gb"]) >= 0]
+            tries = [(s, lean) for s in sizes for lean in (False, True) if not lean or self.resident(s, wh, m["memory_gb"]) >= 0]
             for k, (size, self.lean) in enumerate(tries):
                 r = None
                 try: r = self.render(m, S, size)

@@ -549,7 +549,7 @@ class Engine:
             if done and idle:
                 key, k, x = done.popleft(); yield key, k, x() if callable(x) else x
                 given += 1                                                    # a piece's first block needs 1-2 GB more for a moment
-                if given % 32 == 0 and torch.mps.driver_allocated_memory() - torch.mps.current_allocated_memory() > 2e9: torch.mps.empty_cache()
+                if given % 8 == 0 and torch.mps.driver_allocated_memory() - torch.mps.current_allocated_memory() > 2e9: torch.mps.empty_cache()
                 outside = self.workers.put(A.GpuMark()); idle = False
             t = next((t for t in sorted(tasks, key=lambda t: t[0]()) if ok(t[2]) and (idle or not t[0]())), None)
             if t is None:

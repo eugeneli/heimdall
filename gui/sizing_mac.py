@@ -2,10 +2,12 @@
 as a whole (no blocks that wait elsewhere), and its part for the Neural Engine counts too."""
 import math
 
-FULL = LEAN = LEAST = (6.4, 6.0, 1.6)     # GB: base (4 of it for the Neural Engine) + per megapixel of model size + per megapixel the source has more
+# GB: base (5.5 of it for the Neural Engine) + per megapixel of model size + per megapixel the source has more. FULL: two pieces at a time, LEAN: one.
+# Clips with many cuts need the most; one long shot at 1920x1080 needs 13 instead of 19
+FULL, LEAN = (6.4, 6.2, 2.2), (7.2, 3.8, 1.5); LEAST = LEAN
 SKIP_GB, SKIP_PER_MP = 0.2, 0.3
-LOAD_GB = 9.0
-MS_PER_MP = 235.0                         # M2 Pro with 19 GPU cores
+LOAD_GB = 10.5
+MS_PER_MP = 330.0                         # M2 Pro with 19 GPU cores
 ROOMY_GB = math.inf                       # suggested is never more than MAX_SUGGESTED_MP: larger sizes take hours longer
 KEEP_SHARE, KEEP_MIN = 0.3, 8.0           # of the memory, GB: left to macOS and other programs
 TOP_SHARE = 0.8                           # the slider's end: macOS gives the GPU about this much
@@ -15,7 +17,12 @@ TESTED = ("Apple M2 Pro",)
 
 
 def spare(card): return SPARE
-def resident(*a, **k): return 30                                             # every block
+def resident(w, h, limit, learned=(), src=None, skip=False):
+    """30: two pieces at a time; -1: one, which needs less and is slower. Same pictures"""
+    import sizing as S; return S.BLOCKS if S.full_gb(w, h, learned, src, skip) <= limit else -1
+
+
+def slower(blocks): return 1.27 if blocks is not None and blocks < 0 else 1.0
 
 
 def default_limit(card, total_gb): return round(total_gb - max(KEEP_MIN, KEEP_SHARE * total_gb), 1)

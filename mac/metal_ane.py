@@ -25,7 +25,7 @@ import torch
 # next to the models it is made from; one folder per Mac, 4 GB
 DIR = Path(os.environ.get("RECAVSR_MODELS_DIR") or Path(__file__).resolve().parent.parent / "models" / "recavsr").parent / "ane"
 PROFILE = DIR / "profile.json"
-TOKENS = 512            # per call, always: larger windows take several. The Neural Engine pins 0.19 GB per block that way; 0.5 with 15 sizes up to 4096 in
+TOKENS = 608            # per call, always: larger windows take several. The Neural Engine pins 0.19 GB per block that way; 0.5 with 15 sizes up to 4096 in
                         # each model, which left no room for 1920x1080 on a Mac with 32 GB. Costs about a tenth of its speed (padding, more calls)
 log = collections.deque(maxlen=20000)            # (start, end) of the last Neural Engine calls, for profiling
 BLOCKS, DIM = 30, 3072
