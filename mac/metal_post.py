@@ -2,7 +2,7 @@
 clamp + chroma anchor + grain + 10-bit planes. Same maths as the shared plain PyTorch versions."""
 import torch
 from metal_kernels import _lib, ints
-from metal_mc import _COMMON
+from metal_mc import _COMMON, forget, kept          # noqa: F401
 
 W16 = 16                                          # frames of the static lock's window (fast_recavsr.SL_W)
 
@@ -204,8 +204,8 @@ class StaticLock:
         i, L = self.got, _lib(_SRC); f = f.contiguous(); lr = self.lr.gpu(i, i + 1)[0]; h, w = lr.shape[:2]; g = dict(threads=(w, h))
         s = ints(w, h); k = i % W16; H, W = f.shape[:2]
         if self.Y is None:
-            self.Y, self.L4, self.M, self.S = new(W16, h, w), new(W16, h, w), new(W16, h, w, t=U8), torch.zeros((H, W, 3), dtype=torch.int16, device="mps")
-            self.a, self.b, self.hw = new(h, w, t=U8), new(h, w, t=U8), H * W
+            f4 = torch.float32; self.hw = H * W
+            self.Y, self.L4, self.M, self.S, self.a, self.b = kept("static", ((W16, h, w), f4), ((W16, h, w), f4), ((W16, h, w), U8), ((H, W, 3), torch.int16), ((h, w), U8), ((h, w), U8))
         L.luma(lr, self.Y[k], s, **g); L.box4(self.Y[k], self.L4[k], s, **g)
         if i:
             L.change(self.L4[k], self.L4[(i - 1) % W16], self.a, s, self.thr, **g); L.seed(self.a, self.b, s, **g); m = self.M[k]

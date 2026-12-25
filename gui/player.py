@@ -124,6 +124,7 @@ class Player(QObject):
     def refresh(self):
         if not self.total or self._play or self.following: return
         self.quiet.start()
+        if self.info["audio"] and hasattr(media.Sound, "wake"): media.Sound.wake()                 # (Mac)
         if self._show(self.target): return
         if self.left.get(self.target) is None: self.left.dec.seek(self.left.clip_at(self.target)[0], self.target, self.left.size, quick=self.drag)
         if not self.drag or self.left.get(self.target) is not None: self._seek_right(self.target)

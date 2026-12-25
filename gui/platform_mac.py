@@ -154,10 +154,37 @@ class Speaker:
     def close(self): self.A.AudioQueueDispose(self.q, 1)
 
 
+class Ready:
+    """The sound device can need two seconds after a rest. After every use of the player it gets silence for a while, so that it's
+    ready when Play is pressed. Not forever: a running sound keeps the Mac from going to sleep."""
+    LASTS = 120
+
+    def __init__(self): self.until, self.th, self.lock = 0.0, None, threading.Lock()
+
+    def __call__(self):
+        with self.lock:
+            self.until = time.time() + self.LASTS
+            if not self.th: self.th = threading.Thread(target=self._run, daemon=True); self.th.start()
+
+    def _run(self):
+        s = None
+        try:
+            s = Speaker(48000, 4800, 3); y = np.zeros((4800, 2), np.int16)
+            while True:
+                with self.lock:
+                    if time.time() > self.until: self.th = None; break
+                s.write(y, lambda: time.time() > self.until)
+        except Exception as e:                                                # (no sound device: the next use tries again)
+            print("sound:", repr(e), file=sys.stderr)
+            with self.lock: self.th = None
+        finally:
+            if s: s.close()
+
+
 def sound(Sound):
     """media.Sound on Core Audio"""
     class MacSound(Sound):
-        born = None
+        born = None; wake = Ready()
 
         def waking(self):
             """the sound device can need two seconds after a rest: the picture waits for it (not forever)"""

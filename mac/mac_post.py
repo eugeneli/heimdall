@@ -77,3 +77,12 @@ class Post(R.Post):
     def _steady(self, y, frame, _):
         """a frame out of the moving lock: the change of its luma goes to R, G and B, then the grain"""
         g, j = frame; self.end.after(g, y, self._noise(j), self.writer.slot()); self.writer.commit()
+
+
+def sl_median(rt, store, lo, hi):
+    """R.sl_median with 8 frames at a time instead of 64: the same number, and at 1920x1080 2 GB less for a moment at every cut"""
+    sub = []
+    for a in range(lo, hi - 1, 8):
+        Y = (store.gpu(a, min(a + 9, hi), keep=False).float() @ rt.lw)[:, None]
+        sub.append(R._sl_pool(Y[1:] - Y[:-1], 4, F).abs()[:, :, ::4, ::4].flatten().cpu())
+    return float(torch.cat(sub).median()) if sub else 0.0

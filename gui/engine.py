@@ -20,6 +20,8 @@ from live import file_count
 KERNEL_FILES, MORE_FILES, SKIP_FILES = 530, 175, 128
 MAC = sys.platform == "darwin"
 BACK, OV = 3000, 8                          # frames searched backwards for the start of the shot; overlap of two pieces
+RUN_UP = 48, 80                             # Mac: at most about this many frames before a preview, without and with skipped frames. The picture is
+                                            # then very close to the full render's, not the same; with fewer it gets softer
 
 
 class Cancelled(Exception): pass
@@ -268,6 +270,7 @@ class Engine:
         a = s + (f0 - s) // HF.PIECE * HF.PIECE
         e = min([c for c in cuts if c > f0] + [n])
         if a > s and (f0 - a < OV or e - a < 96): a -= HF.PIECE                # still inside the crossfade / last piece joined to the one before
+        late = max(0, f0 - a - RUN_UP[self.skip]) // 8 * 8 if MAC else 0; a += late      # Mac: start later in the piece, on its grid of 8 frames
         last = min([c for c in cuts if c >= f1] + [n])                         # 9 more frames: StaticLock looks ahead
         la = 11 if MAC else 9                                                  # (Mac: exact with a moving camera too, 7 for StaticLock and 4 for the moving lock)
         b = min(last, a + 21 + -(-max(0, f1 + la - a - 21) // 8) * 8); more = 0
@@ -312,7 +315,7 @@ class Engine:
             (run / f"mo_{a}_{b}.json").write_text(json.dumps(mo))
         out = Path(m["out"]); args = pipeline_args(H, src, out, size, S, run / "job.json", m.get("crf", 14))
         if S["small_faces"] == "span" and not args.span: send("note", id=self.id, kind="no_span")
-        args.resident = self.resident(size, (info["width"], info["height"]), m["memory_gb"]); args.face_dir = run; args.upright = upright; me = self; live = {}
+        args.resident = self.resident(size, (info["width"], info["height"]), m["memory_gb"]); args.face_dir = run; args.upright, args.late = upright, late; me = self; live = {}
         total = b - a; mean = []
 
         class Writer(self.writer_class):

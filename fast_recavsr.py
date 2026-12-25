@@ -648,4 +648,4 @@ def sl_median(rt, store, lo, hi):
 
 if sys.platform == "darwin":                         # Apple Silicon: the same three on Metal and the Neural Engine (mac/)
     sys.path[:0] = [str(HERE / "mac"), str(HERE / "standalone")]
-    from mac_post import Post, Runtime, Writer
+    from mac_post import Post, Runtime, Writer, sl_median
