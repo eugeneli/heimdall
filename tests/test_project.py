@@ -43,7 +43,8 @@ for have, var, want, then in ((two_cards, "", "RTX 5070", "GPU-bb"), (two_cards,
     E["CUDA_VISIBLE_DEVICES"] = var; A.cards = lambda: have
     ok(A.read_gpu()["name"] == want and E.get("CUDA_VISIBLE_DEVICES", "") == then, ("card", var, E.get("CUDA_VISIBLE_DEVICES")))
 A.cards = real; E.pop("CUDA_VISIBLE_DEVICES", None); E.pop("CUDA_DEVICE_ORDER", None)
-A.read_gpu = lambda *a: dict(name="NVIDIA GeForce RTX 5070", total=11.94, free=11.0); A.App._build = lambda *x, **k: None      # (nothing goes to the GPU)
+A.read_gpu = lambda *a: dict(name="Apple M2 Pro", total=32.0, free=24.0) if A.MAC else dict(name="NVIDIA GeForce RTX 5070", total=11.94, free=11.0)
+A.App._build = lambda *x, **k: None      # (nothing goes to the GPU)
 ui, a, e_, w = G.build([])
 shot = lambda n, lo, asked: dict(file=n, first=lo, lo=lo, hi=lo + 30, fps=[30, 1], size=asked["size"], asked=asked, label="", peak_gb=1, made=1)
 
@@ -132,7 +133,7 @@ A.write_json = write
 ok(a.job is None and len(a.project["previews"]) == n + 1, "preview kept"); a.engine = None
 
 # a face detector that doesn't work is no damaged video
-a._scanned(a.scan, dict(event="failed", faces=True, text="x")); ok("face detection" in a.notices["scan"] and a.dir.name != "filled", "detector")
+a._scanned(a.scan, dict(event="failed", faces=True, text="x")); ok("ace detection" in a.notices["scan"] and a.dir.name != "filled", "detector")
 
 # playing stops although the last pictures can't be read
 P = a.player; f = T / "cut.mkv"

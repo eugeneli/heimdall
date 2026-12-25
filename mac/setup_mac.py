@@ -46,7 +46,7 @@ def check_mac():
 
 def neural():
     """a process of its own: it needs torch, and gives all its memory back"""
-    tell("step", n=4, text="Preparing the Neural Engine"); tell("text", text="Only once, about 10 minutes")
+    tell("step", n=4, text="Preparing the Neural Engine"); tell("text", text="Only once, about 3 minutes")
     if F.free_gb() < NEURAL_GB: raise Stop(f"Not enough free space: {F.free_gb():.0f} GB free, about {NEURAL_GB} GB needed.")
     with open(DATA / "setup.log", "a", encoding="utf8") as log:
         p = subprocess.Popen([sys.executable, "-I", "-X", "utf8", str(APP / "mac" / "calibrate.py")], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, text=True)

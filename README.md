@@ -83,7 +83,7 @@ On an RTX 5070, SD video renders at roughly **15–25 s per 300 frames** (about 
 - **Apple chip** with **24 GB of memory or more**, macOS 15 or newer. Developed and tested on an M2 Pro with 19 GPU cores and 32 GB; other chips should work but haven't been tried.
 - **Disk space:** About 20 GB for installing.
 
-Part of the model runs on the GPU and part on the Neural Engine. On the M2 Pro, a 2-hour SD movie takes roughly **@HOURS@ hours**. Pausing and resuming works across restarts.
+Part of the model runs on the GPU and part on the Neural Engine. On the M2 Pro, SD video renders at roughly **2 frames per second** at the suggested model size, so a 2-hour movie takes about a day. A smaller **Model size** is faster, and you can pause and resume, even after a restart.
 
 ## Installing
 
@@ -97,7 +97,7 @@ To uninstall, delete the folder. If your install path contains non-ASCII charact
 
 1. Download `Heimdall-…-mac.zip` from the [latest release](../../releases/latest), unzip it, and move `Heimdall.app` to Applications.
 2. Open it. The app isn't signed with an Apple Developer ID, so macOS blocks it the first time. Click **Done**, then go to **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to Heimdall.
-3. The first start downloads ~7 GB of Python packages and model weights, then prepares the Neural Engine for your Mac. That happens once and takes about @SETUP@ minutes.
+3. The first start downloads ~7 GB of Python packages and model weights, then prepares the Neural Engine for your Mac. That happens once and takes a few minutes.
 
 Everything is kept in `~/Library/Application Support/Heimdall`. To uninstall, delete that folder and the app.
 
