@@ -306,7 +306,7 @@ class Stream:
 
     def __init__(self, engine):
         e = self.e = engine
-        self.lq, self.generator, self.port = e.lq.fresh(), torch.Generator(device=e.device), A.Port(BODY_LATENTS * e.span) if len(e.ane) else None
+        self.lq, self.generator, self.port = e.lq.fresh(), torch.Generator(device=e.device), A.Port() if len(e.ane) else None
         kept = sum(ACTIONS[a][0] + (ROUTER["anchors"] if ACTIONS[a][1] else 0) for a in e.actions)
         planes = Planes(kept + PREFIX_LATENTS, e.heads, e.span, e.hd, e.device)
         self.pools = [Pool(planes) for _ in e.actions]

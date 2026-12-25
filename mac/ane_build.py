@@ -13,20 +13,18 @@ warnings.filterwarnings("ignore"); logging.disable(50)
 import numpy as np, torch
 import coremltools as ct
 from coremltools.converters.mil import Builder as mb
-from coremltools.converters.mil.mil import get_new_symbol
 import metal_ane
 from comfy_kitchen.tensor.int8_utils import _build_hadamard
-from metal_ane import BLOCKS, DIR, SHAPES, path as model_path
+from metal_ane import BLOCKS, DIR, TOKENS, path as model_path
 F16 = ct.converters.mil.mil.types.fp16
 
 
 def convert(body, path):
-    n = get_new_symbol(); spec = lambda: mb.TensorSpec((1, 1, n, 3072), dtype=F16); turn = lambda t: mb.transpose(x=t, perm=[0, 3, 1, 2])
+    spec = lambda: mb.TensorSpec((1, 1, TOKENS, 3072), dtype=F16); turn = lambda t: mb.transpose(x=t, perm=[0, 3, 1, 2])
     @mb.program(input_specs=[spec(), spec()], opset_version=ct.target.macOS15)
     def prog(x, o): return mb.transpose(x=body(turn(x), turn(o)), perm=[0, 2, 3, 1], name="y")
-    shapes = lambda: ct.EnumeratedShapes([(1, 1, n, 3072) for n in SHAPES], default=(1, 1, 2400, 3072))
     passes = ct.PassPipeline.DEFAULT; passes.remove_passes({"common::fuse_elementwise_to_batchnorm"})      # fails on fp16 constants
-    m = ct.convert(prog, pass_pipeline=passes, inputs=[ct.TensorType(name=k, shape=shapes(), dtype=np.float16) for k in "xo"], compute_units=ct.ComputeUnit.CPU_AND_NE,
+    m = ct.convert(prog, pass_pipeline=passes, inputs=[ct.TensorType(name=k, shape=ct.Shape((1, 1, TOKENS, 3072)), dtype=np.float16) for k in "xo"], compute_units=ct.ComputeUnit.CPU_AND_NE,
                    minimum_deployment_target=ct.target.macOS15, skip_model_load=True)
     tmp = path.with_suffix(".mlpackage"); m.save(str(tmp))
     out = ct.models.utils.compile_model(str(tmp), str(path)); shutil.rmtree(tmp); return out
@@ -117,7 +115,7 @@ def build(tm, blocks, load, on=lambda done: None):
 
 
 def compile_all(blocks, on=lambda done: None):
-    """macOS compiles a model when it is loaded for the first time (about a second per size) and keeps the result"""
+    """macOS compiles a model when it is loaded for the first time and keeps the result"""
     from concurrent.futures import ThreadPoolExecutor, as_completed
     import CoreML, Foundation                                                # noqa: F401  (not first in several threads at once)
     with ThreadPoolExecutor(4) as p:

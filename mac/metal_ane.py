@@ -25,12 +25,11 @@ import torch
 # next to the models it is made from; one folder per Mac, 4 GB
 DIR = Path(os.environ.get("RECAVSR_MODELS_DIR") or Path(__file__).resolve().parent.parent / "models" / "recavsr").parent / "ane"
 PROFILE = DIR / "profile.json"
-# token counts the models take; others are padded up, more than 4096 are cut. Every size costs a second of compiling per model. Close
-# together where the work is: 1472x832, the default engine size, is 2392 tokens.
-SHAPES = [128, 288, 512, 768, 1024, 1376, 1632, 1856, 2112, 2304, 2400, 2496, 2944, 3424, 4096]
+TOKENS = 512            # per call, always: larger windows take several. The Neural Engine pins 0.19 GB per block that way; 0.5 with 15 sizes up to 4096 in
+                        # each model, which left no room for 1920x1080 on a Mac with 32 GB. Costs about a tenth of its speed (padding, more calls)
 log = collections.deque(maxlen=20000)            # (start, end) of the last Neural Engine calls, for profiling
 BLOCKS, DIM = 30, 3072
-def path(block): return DIR / f"block{block:02d}.mlmodelc"
+def path(block): return DIR / f"block{block:02d}-{TOKENS}.mlmodelc"
 channels = lambda block: DIM if block == BLOCKS - 1 else 4 * DIM      # what the block adds to the hidden states | the next block's q, k, v
 
 
@@ -56,7 +55,7 @@ def profile():
     """what calibrate.py measured on this Mac, or None (also if the Neural Engine failed then: worth another try)"""
     try: p = json.loads(PROFILE.read_text())
     except (OSError, ValueError): return None
-    return p if p.get("chip") == chip() and "blocks" in p and not p.get("failed") else None
+    return p if p.get("chip") == chip() and p.get("tokens") == TOKENS and "blocks" in p and not p.get("failed") else None
 
 
 @functools.lru_cache(None)
@@ -121,11 +120,7 @@ def _surfaces(channels, tokens):
 class Port:
     """One stream's output memory. One job at a time per port, and its result must be used (on the GPU: queued) before the next."""
 
-    def __init__(self, chunk):
-        """chunk: tokens per call (padded to the next size the models take)"""
-        parts = -(-chunk // SHAPES[-1])
-        self.step = -(-chunk // parts)
-        self.size = next(s for s in SHAPES if s >= self.step)
+    def __init__(self):
         self.bufs = {}
 
     def submit(self, workers, block, x, o):
@@ -136,20 +131,20 @@ class Port:
         if c not in self.bufs or self.bufs[c].shape[0] < x.shape[0]:
             self.bufs[c] = torch.zeros((x.shape[0], c), dtype=torch.float16, device="mps")
         ev = torch.mps.Event(); ev.record()
-        return workers.put(Job(model(block), (x, o), self.bufs[c][:x.shape[0]], self.step, self.size, ev))
+        return workers.put(Job(model(block), (x, o), self.bufs[c][:x.shape[0]], ev))
 
 
 class Job:
-    def __init__(self, model, x, y, step, size, event):
-        self.model, self.x, self.y, self.step, self.size, self.event, self.done, self.error = model, x, y, step, size, event, False, None
+    def __init__(self, model, x, y, event):
+        self.model, self.x, self.y, self.event, self.done, self.error = model, x, y, event, False, None
 
     def run(self):
         self.event.synchronize()
         n, channels = self.y.shape
-        si, so, opt, fp = _surfaces(channels, self.size)
+        si, so, opt, fp = _surfaces(channels, TOKENS)
         px, py = [_host(t) for t in self.x], _host(self.y)
-        for at in range(0, n, self.step):
-            k = min(self.step, n - at)
+        for at in range(0, n, TOKENS):
+            k = min(TOKENS, n - at)
             for f, p in zip(si, px): f.copy(p + at * DIM * 2, k, True)
             t = time.perf_counter()
             r, err = self.model.predictionFromFeatures_options_error_(fp, opt, None)

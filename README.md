@@ -9,7 +9,7 @@ ReCaVSR is great at hair, fabric, skin, and backgrounds, but like most video dif
 ## What Heimdall adds on top of ReCaVSR
 
 - **Tilted-face uprighting:** ReCaVSR was mostly trained on upright faces, so tilted heads can come out distorted. Heimdall detects tilted faces (≥ 35°), crops and rotates them upright for ReCaVSR, then blends them back in.
-- **Pose-detector backup for hidden faces:** Windows' built-in face detector misses heads that are turned away, partly obscured, or under hair. A pose model (Keypoint R-CNN) predicts them from body keypoints instead.
+- **Pose-detector backup for hidden faces:** The system's built-in face detector (Windows' or Apple's) misses heads that are turned away, partly obscured, or under hair. A pose model (Keypoint R-CNN) predicts them from body keypoints instead.
 - **Small-face routing:** Faces too small for diffusion are sent to a gentler upscaler (SPAN) that sharpens without inventing features, with smooth blending across the cutoff size.
 - **No hallucination buildup:** Restarts ReCaVSR at scene cuts and every 245 frames with a short crossfade so textures don't drift across a shot.
 - **Original detail & grain:** Blends real thin detail (text, logos, wires) back in where the model redrew it, and matches the source's grain so the output doesn't look waxy.
@@ -48,7 +48,7 @@ Open a video to compare original vs. upscaled side by side. Preview a single fra
 
 Heimdall picks reasonable defaults per video, so you usually don't need to touch `Settings`.
 
-- **Model size:** The resolution ReCaVSR upscales at. Higher means more detail and slower renders. Defaults to the highest resolution that fits in your VRAM.
+- **Model size:** The resolution ReCaVSR upscales at. Higher means more detail and slower renders. Defaults to the highest resolution that fits in your VRAM (on a Mac: in its memory).
 - **Output size:** Final video resolution. (1080p by default).
 - **Small faces:** Controls how small faces are handled. 
   - **SPAN** (default) sharpens gently without inventing features. 
@@ -66,9 +66,11 @@ Heimdall picks reasonable defaults per video, so you usually don't need to touch
 
 Under **Advanced**, you can change the output codec, quality, upright face rotation, the small-face size threshold, color matching strength, and deblocking for heavily compressed sources.
 
-You can also adjust the **VRAM limit** in Settings. It defaults to a safe cap for your GPU, which you can lower if you need headroom for other apps or raise to give Heimdall more memory.
+You can also adjust the **VRAM limit** (Mac: **Memory limit**) in Settings. It defaults to a safe cap for your GPU, which you can lower if you need headroom for other apps or raise to give Heimdall more memory.
 
 ## Requirements
+
+### Windows
 
 - **Windows 11**
 - **NVIDIA RTX 50-series GPU** (recent driver, ≥ 8 GB VRAM) — relies on 50-series NVFP4 precision. Developed and tested on an RTX 5070 (12 GB); smaller cards automatically offload parts of the model to system RAM (same output, slower, up to ~6 GB extra RAM).
@@ -76,22 +78,41 @@ You can also adjust the **VRAM limit** in Settings. It defaults to a safe cap fo
 
 On an RTX 5070, SD video renders at roughly **15–25 s per 300 frames** (about 2–4 hours for a 2-hour movie). Kernels compile in the background on launch, so your first preview usually won't wait the extra minute.
 
+### Mac
+
+- **Apple chip** with **24 GB of memory or more**, macOS 15 or newer. Developed and tested on an M2 Pro with 19 GPU cores and 32 GB; other chips should work but haven't been tried.
+- **Disk space:** About 20 GB for installing.
+
+Part of the model runs on the GPU and part on the Neural Engine. On the M2 Pro, a 2-hour SD movie takes roughly **@HOURS@ hours**. Pausing and resuming works across restarts.
+
 ## Installing
+
+### Windows
 
 Download the zip from the [latest release](../../releases/latest), extract it somewhere writable (e.g. `C:\Heimdall`), and run `Heimdall.exe`. First launch downloads ~9 GB of Python packages and model weights.
 
 To uninstall, delete the folder. If your install path contains non-ASCII characters and setup fails, move it to a simple ASCII path.
 
+### Mac
+
+1. Download `Heimdall-…-mac.zip` from the [latest release](../../releases/latest), unzip it, and move `Heimdall.app` to Applications.
+2. Open it. The app isn't signed with an Apple Developer ID, so macOS blocks it the first time. Click **Done**, then go to **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to Heimdall.
+3. The first start downloads ~7 GB of Python packages and model weights, then prepares the Neural Engine for your Mac. That happens once and takes about @SETUP@ minutes.
+
+Everything is kept in `~/Library/Application Support/Heimdall`. To uninstall, delete that folder and the app.
+
 ### From source
 
-Requires Python 3.13, PyTorch with CUDA, `requirements.txt`, and PySide6. Place the weights here:
+On a Mac, install the packages listed in `mac/setup_mac.py` instead, and run `python mac/calibrate.py` once.
+
+On Windows: requires Python 3.13, PyTorch with CUDA, `requirements.txt`, and PySide6. Place the weights here:
 
 | File | Put it in | Source |
 |---|---|---|
 | `transformer_int8_convrot.safetensors` | `models/recavsr/` | [PedroMarinhoDev/ReCaVSR-ComfyUI](https://huggingface.co/PedroMarinhoDev/ReCaVSR-ComfyUI) |
 | `flashdecoder.safetensors`, `prompt.safetensors` | `models/recavsr/` | [kopper/ReCaVSR](https://huggingface.co/kopper/ReCaVSR) |
 | `2xNomosUni_span_multijpg.safetensors` | `models/` | [Phhofm/models](https://github.com/Phhofm/models/releases/tag/2xNomosUni_span_multijpg) |
-| `keypointrcnn_resnet50_fpn_coco-fc266e95.pth` | `%USERPROFILE%\.cache\torch\hub\checkpoints\` | [download.pytorch.org](https://download.pytorch.org/models/keypointrcnn_resnet50_fpn_coco-fc266e95.pth) |
+| `keypointrcnn_resnet50_fpn_coco-fc266e95.pth` | `%USERPROFILE%\.cache\torch\hub\checkpoints\` (Mac: `~/.cache/torch/hub/checkpoints/`) | [download.pytorch.org](https://download.pytorch.org/models/keypointrcnn_resnet50_fpn_coco-fc266e95.pth) |
 
 Run with `python -I -X utf8 upscaler_gui.py [video]`.
 

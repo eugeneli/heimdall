@@ -128,12 +128,14 @@ class Engine:
             while p.poll() is None: self.check(); time.sleep(.05)
         except Cancelled: p.kill(); p.wait(); raise
 
+    WHOLE = 1000                                   # frames: a longer shot is only searched for faces around the preview
+
     def shot_faces(self, src, n, a, b, s, cuts, plan, width, small, work, run):
         """Mac: faces are tracked over the whole shot (a long one: 200 frames around the preview), as in the full render: a face found later is
         followed back, one that is there already keeps its track. Returns (weights, [first, end) of the shot that was looked at)"""
         import numpy as np, recavsr_util as U
         self.say("faces"); FX = self.FX; e = min([c for c in cuts if c >= b] + [n]); lo, hi = s, e; skip = np.zeros(n, bool)
-        if e - s > 1000: lo, hi = max(s, (a - 200) // 250 * 250), min(e, -(-(b + 200) // 250) * 250)      # (steps of 250: the next preview nearby finds it done)
+        if e - s > self.WHOLE: lo, hi = max(s, (a - 200) // 250 * 250), min(e, -(-(b + 200) // 250) * 250)      # (steps of 250: the next preview nearby finds it done)
         for p, q, k in plan: skip[p:q] = k == "T"
         d = work / f"shot_{lo}_{hi}_{int(small)}"; d.mkdir(exist_ok=True); U.drop_broken(d)
         if small: self.heads(src, lo, hi, work.parent)

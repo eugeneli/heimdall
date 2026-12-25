@@ -69,7 +69,7 @@ def run(files, on=lambda share, text: None):
             import CoreML, coremltools                                       # noqa: F401
             from ane_build import build, compile_all
             e.release(False)                                                  # the GPU-only engine fills 14 GB, Core ML needs some too
-            on(.1, "Preparing the Neural Engine"); build(tm, [0], raw); w = A.Workers(); port = A.Port(2 * e.span)
+            on(.1, "Preparing the Neural Engine"); build(tm, [0], raw); w = A.Workers(); port = A.Port()
             def call():
                 j = port.submit(w, 0, K.handover(x), o)
                 with w.cv: w.cv.wait_for(lambda: j.done)
@@ -77,7 +77,7 @@ def run(files, on=lambda share, text: None):
                 return j.result()
             y, ref = call(), torch.cat(gpu_tail(e, 0, x, o), 1); err = float((y.float() - ref.float()).norm() / ref.float().norm())
             for _ in range(5): call()
-            ane = min(b - a for a, b in list(A.log)[-5:])                     # without the hand-off: two jobs overlap there
+            c = -(-2 * e.span // A.TOKENS); g = list(A.log)[-5 * c:]; ane = min(sum(b - a for a, b in g[i:i + c]) for i in range(0, 5 * c, c))      # without the hand-off: two jobs overlap there
             if not err < .02: print(f"  the Neural Engine's result is off by {err:.1e}, not used")
             else:
                 n = split(gpu, ane, rest, blocks); g, a = gpu_time(blocks - n, gpu, rest), n * ane
@@ -90,7 +90,7 @@ def run(files, on=lambda share, text: None):
             build(tm, range(n), raw, lambda k: on(.1 + .4 * k / n, "Preparing the Neural Engine")); a = time.perf_counter()
             on(.5, "Preparing the Neural Engine"); compile_all(range(n), lambda k: on(.5 + .5 * k / n, "Preparing the Neural Engine"))
             print(f"  compiled in {time.perf_counter() - a:.0f} s", flush=True)
-    p = dict(chip=A.chip(), tiles=tl, blocks=n, gpu_only_s=t, rest_s=rest, gpu_ms=gpu * 1e3, ane_ms=ane and ane * 1e3, failed=failed)
+    p = dict(chip=A.chip(), tokens=A.TOKENS, tiles=tl, blocks=n, gpu_only_s=t, rest_s=rest, gpu_ms=gpu * 1e3, ane_ms=ane and ane * 1e3, failed=failed)
     A.DIR.mkdir(parents=True, exist_ok=True); part = A.PROFILE.with_suffix(".part"); part.write_text(json.dumps(p, indent=1)); part.replace(A.PROFILE)
     on(1, "Ready"); return p
 

@@ -8,7 +8,7 @@ Item {
         spacing: 8; height: 20
         Rectangle { width: 6; height: 6; radius: 3; color: Theme.accent; visible: !!r.v.changed; anchors.verticalCenter: parent.verticalCenter }
         Label { text: "Memory limit"; color: r.v.changed ? Theme.accent : Theme.dim; anchors.verticalCenter: parent.verticalCenter }
-        Mark { row: r; label: "Memory limit"; help: "The most GPU memory the model may use. Above the suggested limit, rendering can slow down or fail." }
+        Mark { row: r; label: "Memory limit"; help: "The most " + (Qt.platform.os === "osx" ? "" : "GPU ") + "memory the model may use. Above the suggested limit, rendering can slow down or fail." }
     }
     Label { text: r.v.text || ""; color: r.v.over ? Theme.amber : Theme.text; anchors.right: parent.right; height: 20; verticalAlignment: Text.AlignVCenter }
     Item {
