@@ -23,8 +23,9 @@ def engine(rt, size):
 
 def engine_run(rt, FC, u8, esize, piece, ov, warm, sink):
     """hybrid_upright._engine_run: u8 (n,h,w,3) -> sink(j, (3,eh,ew) float) for every frame, not in order"""
+    before, after = getattr(rt, "part", None) or (0, None); u8 = u8[:after]              # a preview: the first and the last frame that anybody sees
     n = u8.shape[0]; P = [(s, min(s + piece, n), min(s + piece + ov, n)) for s in range(0, n, piece)]; e = engine(rt, esize); half = {}
-    before = getattr(rt, "before", 0); L = [i for i, (_, end, _) in enumerate(P) if end > before - ov]      # frames before a preview that nobody sees
+    L = [i for i, (_, end, _) in enumerate(P) if end > before - ov]      # frames before a preview that nobody sees
     late = {i: max(0, before - P[i][0] - RUN_UP) // 8 * 8 for i in L[:1]}                                   # ... and only a short run-up of the rest
     try:
         for i, k, rgb in e.run(((i, u8[s + late.get(i, 0):e2], esize, (42, late.get(i, 0) // 4)) for i, (s, _, e2) in enumerate(P) if i in L), 1 if len(L) == 1 else None):
@@ -76,11 +77,14 @@ def _render(rt, a, info, ra, info_scan, plan, A, B, out, stats):
 
             x0, x1 = getattr(a, "upright", None) or (A, B)                     # a preview: faces that are there before and after it
 
+            seen = getattr(a, "seen", A)                                      # a preview: the first frame that is shown or that the static and the moving lock look back at
+
             def rd(f0, k):
-                rt.before = max(0, A - f0)
+                rt.part = max(0, seen - f0), max(0, B - f0)
                 r = H.Reader(a.input, f0, k, wh, TORCH)
                 for _ in range(k): yield r.get()
-            turn = HU.build(rt, rt.FC, json.loads(tf.read_text()), rd, x0, x1, cuts, wh, size, HF.PIECE, H.OV, H.WARM, H.say, eh * ew, a.tilted_max, a.tilted_zero)
+            try: turn = HU.build(rt, rt.FC, json.loads(tf.read_text()), rd, x0, x1, cuts, wh, size, HF.PIECE, H.OV, H.WARM, H.say, eh * ew, a.tilted_max, a.tilted_zero)
+            finally: rt.part = None                                            # (a region fix with the same rt wants all of its frames)
             if turn: post.pre_hook = lambda k, f: turn(k + A - x0, f)
             gc.collect(); cuda.empty_cache()
         mh, mw = rt.lanczos(eh, oh), rt.lanczos(ew, ow); fast = not (oh % 4 or ow % 4)      # metal_post.tone works on blocks of 4x4
