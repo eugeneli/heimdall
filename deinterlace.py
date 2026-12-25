@@ -165,6 +165,23 @@ class Container:
         if g is not None: b.push(None); yield from pull()
 
 
+def frames_at(c, v, goal, need):
+    """the decoded frames of c from timestamp `goal` or somewhat before it on; the first one is not after `need`. A seek alone doesn't promise
+    that: in .ts files it lands anywhere, and the decoder then waits for the next keyframe; in .mpg files one to the start finds the second
+    keyframe. So it is done again from further back until it fits."""
+    step = 60 / float(v.average_rate or 25) / float(v.time_base); back = 0
+    if isinstance(v, Video) and not v.n: need -= 3 * v.half * v.k                               # (bwdif also looks at the frames before)
+    while True:
+        first = back and goal - back <= 0; c.seek(0 if first else int(goal - back), stream=v, backward=True, any_frame=False); it = c.decode(v)
+        try: f = next((f for f in it if f.pts is not None), None)
+        except av.error.InvalidDataError:
+            if first: raise
+            f = None
+        if first or f is not None and f.pts <= need: break
+        back = back * 4 or step
+    if f is not None: yield f; yield from it
+
+
 def opened(file, *a, **k):
     return Container(file) if isinstance(file, (str, os.PathLike)) and str(file).lower().endswith(".dei") else real_open(file, *a, **k)
 

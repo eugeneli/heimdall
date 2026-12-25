@@ -385,8 +385,7 @@ def check_external(a, total):
 
 def prepare(a, info, D, scan_dir=None):
     """the scans (cached in D) and everything that follows from them: cuts, pieces, segments and the work folder of this render"""
-    scan = U.scan(a.input, scan_dir); total = scan["frames"]; B = min(total, a.start + a.frames) if a.frames else total; A = a.start
-    D.mkdir(exist_ok=True)
+    D.mkdir(exist_ok=True); U.drop_broken(D); scan = U.scan(a.input, scan_dir); total = scan["frames"]; B = min(total, a.start + a.frames) if a.frames else total; A = a.start
     faces = HF.scan_faces(a.input, scan, HF.cache_file(D, a.input))
     if a.external: check_external(a, total)
     edges = [A] + [c for c in scan["cuts"] if A < c < B] + [B]; plan = HF.pieces(edges, faces, a.small_face)
@@ -395,7 +394,7 @@ def prepare(a, info, D, scan_dir=None):
     segs = RR.plan(A, B, scan["cuts"], a.seg)
     ident = [a.engine_wh, a.out_wh, a.tone_anchor, a.no_deblock, a.nvfp4_ffn, a.mid_win, a.keep_anchor, a.crf, a.preset, a.seg, 2, a.external and U.source_key(a.external), plan] + (["span"] if a.span else []) + ([] if a.no_face_blend else ["faces"]) + ([] if a.no_face_blend or a.no_pose else ["pose"]) + ([] if a.mc_lock == "off" else ["mc", a.mc_lock] + ([a.mc_min_drift] if a.mc_lock == "auto" else [])) + (["av1", a.av1_crf] if a.codec == "av1" else []) + ([] if a.keep_detail == "off" else ["detail", KD.rules(a.keep_detail)]) + ([] if a.grain == "off" else ["grain", GR.VERSION]) + ([] if a.tilted == "off" else ["upright", a.tilted_max, a.tilted_zero]) + ([] if (FX.LO, FX.HI) == (52, 60) else ["limit", FX.LO, FX.HI]) + sorted((k, v) for k, v in os.environ.items() if k in ENV_KEYS)
     if a.skip_frames: import hybrid_skip; ident += ["skip", hybrid_skip.VERSION]
-    work = D / ("hy_" + hashlib.sha1((U.source_key(a.input) + json.dumps(ident)).encode()).hexdigest()[:10])
+    work = D / ("hy_" + hashlib.sha1((U.source_key(a.input) + json.dumps(ident)).encode()).hexdigest()[:10]); U.drop_broken(work)
     return scan, total, A, B, plan, segs, work
 
 

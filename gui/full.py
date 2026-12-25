@@ -96,7 +96,9 @@ class Full:
         self.job = RR.Job(self.work, self.segs); self.med = {int(k): v for k, v in read_json(self.work / "medians.json", {}).items()}
         for f in [*self.work.glob("*.part.mp4"), *self.work.glob("last.mp4")]: f.unlink()
         for s in self.segs:                                                # parts that are whole; anything after a gap is of no use
-            x = self.covered(s)
+            L = self.chain(s); x = L[-1][1] if L else s["a"]
+            for p in self.parts():
+                if s["a"] <= p[0] < s["b"] and p not in L: self.remove(p[2])       # it would overlap with what is rendered now
             if x == s["b"]: self.job.ok_file(s).write_text("{}")
             else: self.job.ok_file(s).unlink(missing_ok=True)
         self.put(work=self.work.name, total=self.B - self.A, done=self.done_frames(), prep=.1, now=True); self.checkpoint()
@@ -104,15 +106,27 @@ class Full:
     def parts(self):
         return sorted((int(f.stem.split("_")[1]), int(f.stem.split("_")[2]), f) for f in self.work.glob("c_*_*.mp4"))
 
-    def covered(self, s):
-        """frames [s.a, x) are finished; parts that can't be read are thrown away. (They got their names after they were counted: what
-        the file's own table says is enough here, reading them all would take minutes after hours of render.)"""
-        x = s["a"]
+    def chain(self, s):
+        """the finished parts from s.a on, without a gap; one that can't be read is thrown away. (They got their names after they were counted:
+        what the file's own table says is enough here, reading them all would take minutes after hours of render.)"""
+        x, L = s["a"], []
         for a, b, f in self.parts():
             if a != x or b > s["b"]: continue
-            if self.length(f) != b - a: f.unlink(); break
-            x = b
-        return x
+            if self.length(f) != b - a: self.remove(f); break
+            x = b; L.append((a, b, f))
+        return L
+
+    def covered(self, s):
+        """frames [s.a, x) are finished"""
+        L = self.chain(s); return L[-1][1] if L else s["a"]
+
+    def remove(self, f):
+        """a part that is of no use. The window may be showing it: it lets go when it sees the stage 'fixing'"""
+        for k in range(150):
+            try: f.unlink(missing_ok=True); return
+            except PermissionError:
+                if k == 149: raise Problem("A finished part is in use by another program. Close it there, then resume.")
+                self.put(stage="fixing", work=self.work.name, now=not k); self.checkpoint(); time.sleep(.2)
 
     @staticmethod
     def length(f):
@@ -206,6 +220,7 @@ class Full:
                 me.checkpoint(); p, i = w.stage[w.sn], A1 + w.n + w.sn; super().commit(); me.frame(i, p, w.w, w.h, i >= x, before + i + 1 - x)
 
             def _enc(w):
+                fr = 0
                 try:
                     while (fr := w.q_enc.get()) is not None:
                         i = A1 + w.k; w.k += 1; t = time.perf_counter()
@@ -219,7 +234,7 @@ class Full:
                     if w.c is not None: w.finish(keep=w.k == n)
                 except BaseException as e:
                     w.err = w.err or e
-                    while w.q_enc.get() is not None: pass
+                    while fr is not None and w.q_enc.get() is not None: pass      # (None has come already: nothing follows it)
 
             def finish(w, keep=False):
                 """close this part and give it its name; keep: the last one of the stretch, which render_segment checks itself"""
@@ -259,7 +274,9 @@ class Full:
         if shutil.disk_usage(self.work).free < KEEP_FREE_GB * 2 ** 30: self.bad = "The disk is almost full. Make some room, then resume."
 
     def note_fixes(self, name, ids):
-        self.fixed[name] = ids; t = self.work / "fixes_done.tmp"; t.write_text(json.dumps(self.fixed)); os.replace(t, self.work / "fixes_done.json")
+        self.fixed[name] = ids; t = self.work / "fixes_done.tmp"; 
+        with open(t, "w") as h: h.write(json.dumps(self.fixed)); h.flush(); os.fsync(h.fileno())
+        os.replace(t, self.work / "fixes_done.json")
 
     def late_fixes(self):
         """fixes that were approved or taken back during a pause, when their part was finished already"""
@@ -270,6 +287,7 @@ class Full:
             self.put(stage="fixing", now=True); out, again = fixes.unwind([p for p in P if p.id in has], undo); t = self.work / "fix.part.mp4"
             fixes.splice(f, t, out_patches(out) + again + new, a, self.a.crf, self.a.preset, lambda d, n: self.checkpoint())
             if self.U.packets(t) != b - a: raise RuntimeError("a fixed part has the wrong length")
+            with open(t, "r+b") as h: os.fsync(h.fileno())
             for k in range(150):                                               # the window lets go of the parts when it sees this stage
                 try: os.replace(t, f); break
                 except PermissionError:
@@ -340,6 +358,7 @@ class Full:
         quiet.set()
 
     def join(self):
+        import av
         E = self.E; E.rt = None; self.late_fixes(); self.put(stage="joining", joined=0, done=self.B - self.A, now=True)
         out = Path(self.spec["out"]); k = 2; P = self.parts(); assert P[0][0] == self.A and P[-1][1] == self.B and all(p[1] == q[0] for p, q in zip(P, P[1:])), P
         while out.exists(): out = Path(self.spec["out"]).with_stem(f"{Path(self.spec['out']).stem} ({k})"); k += 1       # never over another file
@@ -348,7 +367,7 @@ class Full:
         try: mode = self.H.join(self.a, self.info, self.scan, self.A, self.B - self.A, [f for _, _, f in P], out, on)
         except BaseException as e:
             for f in (out.with_name(out.stem + ".video.part.mp4"), out.with_name(out.stem + ".part.mp4")): f.unlink(missing_ok=True)
-            if isinstance(e, (SystemExit, OSError)): raise Problem(f"The finished parts could not be joined: {e}. Nothing is lost; resume to try again.")
+            if isinstance(e, (SystemExit, OSError, av.error.FFmpegError)): raise Problem(f"The finished parts could not be joined: {e}. Nothing is lost; resume to try again.")
             raise
         self.put(state="done", stage="done", out=str(out), audio=mode, fixes=[p.id for p in self.fixes if not p.undo], preset=self.a.preset, finished=int(time.time()), now=True)
         for f in [f for _, _, f in P] + list(self.work.glob("dense_*")):

@@ -75,6 +75,23 @@ def source_key(src):
     return hashlib.sha1(f"{src}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:10]
 
 
+KEPT = ("index", "scan_", "faces_", "pose_", "dense_", "fw_", "tilted_", "risky_", "mo_", "medians")
+
+
+def drop_broken(folder):
+    """delete stored results that can't be read (the power went while they were written): they are made again"""
+    for f in [f for f in Path(folder).glob("*.*") if f.suffix in (".json", ".npy") and f.name.startswith(KEPT) and f.name.count(".") == 1]:
+        try: json.loads(f.read_bytes()) if f.suffix == ".json" else np.load(f, mmap_mode="r")
+        except (ValueError, EOFError):
+            say(f"{f.name} is damaged and will be made again"); f.unlink()
+            if f.name.startswith(("tilted_", "risky_")): f.with_name("fw_" + f.name.split("_", 1)[1]).unlink(missing_ok=True)      # (made together)
+        except OSError: pass
+
+
+def save_npy(path, x):
+    with open(path, "wb") as h: np.save(h, x); h.flush(); os.fsync(h.fileno())
+
+
 def find_cuts(d, h):
     """scene cuts from the per-frame luma and histogram differences of scan_worker.py"""
     cuts = []
@@ -173,10 +190,10 @@ def packets(path):
 
 
 def audio_copied(src):
-    """does add_audio copy this source's audio unchanged (MP3, AAC 48 kHz stereo)?"""
+    """does add_audio copy this source's audio unchanged (MP3, AAC 48 kHz stereo)? MP4 has no MP3 below 16 kHz"""
     with av.open(str(src)) as c:
         a = c.streams.audio[0]
-        return a.codec_context.name in ("mp3", "mp3float") or (a.codec_context.name == "aac" and a.rate == 48000 and a.layout.name == "stereo")
+        return (a.codec_context.name in ("mp3", "mp3float") and a.rate >= 16000) or (a.codec_context.name == "aac" and a.rate == 48000 and a.layout.name == "stereo")
 
 
 def _copied(s, t_from, duration):
@@ -217,7 +234,7 @@ def _encoded(s, ao, t_from, duration):
                     if late > 50: return
                     continue
                 late, begun = 0, True; yield f, t
-    new = lambda: av.AudioResampler(format="fltp", layout="stereo", rate=48000); rs, n = new(), 0; it = frames(); ahead = collections.deque(x for x in [next(it, None)] if x)
+    new = lambda: av.AudioResampler(format="fltp", layout="stereo", rate=48000); rs, n, kind = new(), 0, None; it = frames(); ahead = collections.deque(x for x in [next(it, None)] if x)
 
     def out(g):
         nonlocal n
@@ -225,6 +242,11 @@ def _encoded(s, ao, t_from, duration):
     while ahead:
         f, t = ahead.popleft(); x = next(it, None)
         if x: ahead.append(x)
+        k = f.format.name, f.layout.name, f.sample_rate
+        if kind and k != kind:                                                    # TV recordings change between stereo and 5.1
+            for g in rs.resample(None) or (): yield from out(g)
+            rs = new()
+        kind = k
         gap = 0 if t is None else round((t - t_from) * 48000) - n
         if gap > (4800 if n else 240) and (x is None or x[1] is None or 0 <= x[1] - t < 1):       # (a single wild timestamp is none)
             for g in rs.resample(None) or (): yield from out(g)

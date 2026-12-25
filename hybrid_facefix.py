@@ -41,15 +41,15 @@ def _scan_dense(src, total, skip, a, b, work, reuse=None):
     if reuse: d = json.loads(Path(reuse[0]).read_text()); o = reuse[1]; known = {i: f for i, f in zip(d["idx"], d["faces"]) if not o[i]}      # another run's detections
     sys.path.append(HF.CV); import av, cv2
     c = av.open(src); v = c.streams.video[0]; v.thread_type = "AUTO"; fps = float(U.snap_fps(v))
-    idx, th, buf, fut = [], [], [], []; t1 = time.time()
+    idx, th, buf, fut = [], [], [], []; t1 = time.time(); one = a if -(-a // STEP) * STEP >= b else None      # so few frames that none would be looked at: the first one is
     t0 = U.first_pts(src)
-    if a: c.seek(round(max(0, a - 30) / fps / v.time_base) + t0, stream=v)
+    it = U.deinterlace.frames_at(c, v, round(max(0, a - 30) / fps / v.time_base) + t0, int((a + .49) / fps / v.time_base) + t0) if a else c.decode(v)
     with ThreadPoolExecutor(SCAN_THREADS or max(2, os.cpu_count() // 3)) as ex:
-        for f in c.decode(v):
+        for f in it:
             i = round(float((f.pts - t0) * v.time_base) * fps)     # frame ordinal also when the stream starts after 0
             if i < a: continue
             if i >= b: break
-            if i % STEP: continue
+            if i % STEP and i != one: continue
             g = f.reformat(format="gray").to_ndarray(); idx.append(i); th.append(cv2.resize(g, (TW, round(TW * f.height / f.width)), interpolation=cv2.INTER_AREA))
             if not skip[i] and i not in known:
                 buf.append((len(idx) - 1, g))
@@ -60,7 +60,7 @@ def _scan_dense(src, total, skip, a, b, work, reuse=None):
         F = [known.get(i, []) for i in idx]
         for ks, z in fut:
             for k, r in zip(ks, z.result()): F[k] = r
-    th = np.stack(th); np.save(T, th); J.write_text(json.dumps(dict(idx=idx, faces=F))); return idx, F, th
+    th = np.stack(th); U.save_npy(T, th); J.write_text(json.dumps(dict(idx=idx, faces=F))); return idx, F, th
 
 
 def cluster(F):

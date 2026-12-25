@@ -51,11 +51,10 @@ def pipeline_args(H, src, out, size, S, worker, crf, extra=()):
 
 def pictures_ok(mean, src, pts):
     """brightness and contrast near the source's? mean: [(frame, mean, deviation)] of finished 10-bit luma"""
-    import av, numpy as np
+    import av, numpy as np, deinterlace
     want = {k: (float(m), float(s)) for k, m, s in mean}; c = av.open(src); v = c.streams.video[0]; off = []
     try:
-        if want: c.seek(int(pts[max(0, min(want) - 30)]), stream=v, backward=True)
-        for f in c.decode(v) if want else ():
+        for f in deinterlace.frames_at(c, v, int(pts[max(0, min(want) - 30)]), int(pts[min(want)])) if want else ():
             i = int(np.searchsorted(pts, f.pts)) if f.pts is not None else -1
             if i in want:
                 y = f.reformat(width=320, height=240, format="rgb24").to_ndarray().astype(np.float32) @ np.array([.2126, .7152, .0722], np.float32); m, s = want.pop(i)
@@ -196,6 +195,7 @@ class Engine:
     def end_threads(self, readers, w):
         """after a render was broken off: let its reader and writer threads end"""
         for r in readers:
+            r.stop = True
             while r.th.is_alive():
                 try: r.q.get(timeout=.2)
                 except Exception: pass
@@ -219,7 +219,7 @@ class Engine:
         if last - b < 4: b = last
         inner = [c for c in cuts if a < c < b]
         # face scan and routing of these frames
-        FX.LO, FX.HI = S["face_limit"]; small = S["small_faces"] != "ai"; faces = work / f"faces_{a}_{b}"; faces.mkdir(exist_ok=True)
+        FX.LO, FX.HI = S["face_limit"]; small = S["small_faces"] != "ai"; faces = work / f"faces_{a}_{b}"; faces.mkdir(exist_ok=True); U.drop_broken(faces)
         W, plan, skip = {}, None, np.zeros(n, bool); a_s = [x for x in [s] + [c for c in cuts if c > s] if x < b]; ends = [c for c in cuts if c >= b][:1] or [n]
         edges = a_s + ends
         if small or S["tilted"] == "on":
@@ -281,7 +281,7 @@ class Engine:
     def upright(self, m, S, lo, hi, P, wh, cuts):
         """(hook that turns the tilted face inside the box upright or None, the pictures have that already)"""
         import numpy as np, hybrid_faces as HF, hybrid_upright as HU, av
-        H, FX, torch, rt, src = self.H, self.FX, self.torch, self.rt, m["file"]; d = Path(m["work"]) / "fixfaces"; d.mkdir(parents=True, exist_ok=True); self.say("faces")
+        H, FX, torch, rt, src = self.H, self.FX, self.torch, self.rt, m["file"]; d = Path(m["work"]) / "fixfaces"; d.mkdir(parents=True, exist_ok=True); FX.U.drop_broken(d); self.say("faces")
         with av.open(src) as c: wc, hc = c.streams.video[0].width, c.streams.video[0].height
         n = m["total"]; idx, F, th = FX._scan_dense(src, n, np.zeros(n, bool), lo, hi, d); r = wh[0] / wc; keep, auto = [], False
         for f0, f1, z, t, c, pa, *q in FX.tilted(idx, F, FX.track(idx, F, th, [lo, hi], wc), 24, 400, 20, wh=(wc, hc)):
