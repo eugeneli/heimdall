@@ -61,7 +61,7 @@ Heimdall picks reasonable defaults per video, so you usually don't need to touch
   - **Off** is sharpest, though small faces are more likely to warp.
 - **Grain:** Re-applies the source's film/sensor grain so the output doesn't look waxy.
 - **Steady detail:** Reduces shimmer on fine detail during camera movement. On **Auto**, it only kicks in on shots that need it.
-- **Skip frames (beta):** Trades some quality for speed. Off by default. When on, frames that change little are made from the frames around them instead of going through the model. Calm scenes render faster, but their sharpness can vary. Busy scenes change little either way. It also needs a bit more VRAM.
+- **Skip frames (beta):** Trades some quality for speed. Off by default. When on, frames that change little are made from the frames around them instead of going through the model. Renders take about 5 to 30% less time. Calm scenes gain the most, but their sharpness can vary. It also needs a bit more VRAM.
 - **Deinterlacing:** Shown for interlaced sources. **Full motion** is smoothest but takes twice as long.
 
 Under **Advanced**, you can change the output codec, quality, upright face rotation, the small-face size threshold, color matching strength, and deblocking for heavily compressed sources.
