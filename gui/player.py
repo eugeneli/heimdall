@@ -199,6 +199,7 @@ class Player(QObject):
 
     def _clock(self):
         s = self.sound.seconds() if self.sound else None
+        if s is None and hasattr(self.sound, "waking") and self.sound.waking(): s = 0.0           # (Mac)
         if s is not None: self.t0 = time.perf_counter() - s          # keeps running evenly when the sound ends
         return time.perf_counter() - self.t0
 

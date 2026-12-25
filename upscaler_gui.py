@@ -44,6 +44,8 @@ def build(argv):
     import ctypes
     try: ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Heimdall")      # the taskbar shows our icon, not Python's
     except (AttributeError, OSError): pass
+    if A.MAC:                                                            # else macOS sends the command line's words as files to open
+        from Foundation import NSUserDefaults; NSUserDefaults.standardUserDefaults().registerDefaults_({"NSTreatUnknownArgumentsAsOpen": "NO"})
     ui = (MacApp if A.MAC else QGuiApplication)(argv); ui.setApplicationName("Heimdall")
     if not (A.MAC and (HERE / "portable").exists()): ui.setWindowIcon(QIcon(str(HERE / "gui" / "icons" / "heimdall.ico")))      # (Heimdall.app has its own)
     qmlRegisterType(player.VideoPane, "Upscaler", 1, 0, "VideoPane")

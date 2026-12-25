@@ -19,9 +19,9 @@ def name(): return subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], 
 
 
 def neural(loaded=False):
-    """bytes of the Neural Engine's models: those in use on this Mac, or only those loaded so far"""
+    """bytes the Neural Engine's models pin (measured; more than their files): those in use on this Mac, or only those loaded so far"""
     import metal_ane as A
-    return 0.136 * GB * (A.model.cache_info().currsize if loaded else (A.profile() or {}).get("blocks", 0))
+    return 0.19 * GB * (A.model.cache_info().currsize if loaded else (A.profile() or {}).get("blocks", 0))
 
 
 class Cuda:

@@ -157,6 +157,12 @@ class Speaker:
 def sound(Sound):
     """media.Sound on Core Audio"""
     class MacSound(Sound):
+        born = None
+
+        def waking(self):
+            """the sound device can need two seconds after a rest: the picture waits for it (not forever)"""
+            self.born = self.born or time.time(); return not self.over and self.seconds() is None and time.time() - self.born < 4
+
         def seconds(self):
             with self.lock: return None if not self.h or self.over else self.h.seconds(self.RATE)
 

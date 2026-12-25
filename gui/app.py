@@ -492,7 +492,7 @@ class App(QObject):
         elif e == "scanned": self.scanned = True; self._find_spots()
         elif e == "failed" and m.get("faces"):
             self.scan_failed = True
-            self.notice("scan", "Windows' face detection didn't work, so this video can't be rendered. Details are in analyse.log. On Windows N, install the Media Feature Pack.")
+            self.notice("scan", "Face detection didn't work, so this video can't be rendered. Details are in analyse.log." if MAC else "Windows' face detection didn't work, so this video can't be rendered. Details are in analyse.log. On Windows N, install the Media Feature Pack.")
         elif e == "failed" and self.kind.get("grid") and not self.kind.get("fill") and self._used():
             self.scan_failed = True
             self.notice("scan", "Part of this video may be damaged. Previews still work where it can be read. To render it, close Heimdall, choose Delete work and open the video again.")
