@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 sys.dont_write_bytecode = True; sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gui"))
-import sizing as S
+real, sys.platform = sys.platform, "win32"; import sizing as S; sys.platform = real      # NVIDIA's rules, wherever this runs
 
 C, TOTAL = "NVIDIA GeForce RTX 5070", 11.94; T = S.default_limit(C, TOTAL)
 n = 0

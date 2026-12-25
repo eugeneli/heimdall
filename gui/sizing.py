@@ -16,7 +16,7 @@ THE RULE (all numbers are the constants below; change them here)
   7. The source's own size costs memory too. The model size is never below the source's: if not even that fits, the video is too
      large for the card.
 """
-import math
+import math, sys
 
 GB = 2 ** 30
 # peak GPU memory, GB: base + per megapixel of model size (with a 640x480 source) + per megapixel the source has more. FULL: the whole
@@ -227,3 +227,9 @@ def time_text(sec, rough=True):
     else: m = round(m / 30) * 30
     h, m = divmod(int(m), 60)
     return ("about " if rough else "") + (f"{h} h" if h else "") + (" " if h and m else "") + (f"{m} min" if m or not h else "")
+
+
+if sys.platform == "darwin":                         # Apple Silicon: other numbers and limits
+    from sizing_mac import *                         # noqa: F403
+    import sizing_mac
+    too_large = lambda *a, f=too_large: sizing_mac.words(f(*a))

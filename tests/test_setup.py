@@ -3,12 +3,14 @@ files that are there already. No internet, nothing is installed, seconds:  pytho
 import hashlib, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]; sys.dont_write_bytecode = True; BODY = bytes(range(256)) * 32768; SHA = hashlib.sha256(BODY).hexdigest()
+ROOT = Path(__file__).resolve().parents[1]; sys.dont_write_bytecode = True; BODY = bytes(range(256)) * 32768; SHA = hashlib.sha256(BODY).hexdigest(); MAC = sys.platform == "darwin"
 
 
 def stand_in(root, url):
     """first_run.py of that folder with one small model and no packages"""
-    sys.path.insert(0, str(root / "app")); import first_run as f
+    sys.path.insert(0, str(root / "app"))
+    if MAC: sys.path.insert(0, str(root / "app/mac")); import setup_mac; f = setup_mac.F; setup_mac.PROFILE = root / "app/first_run.py"      # (there: the Neural Engine is ready)
+    else: import first_run as f
     f.portable_env(); f.PACKAGES, f.check_pc, f.free_gb = [], lambda: None, lambda: 50.0
     f.FILES = [("small model", "models/m.bin", url, len(BODY), SHA)]; return f
 
@@ -40,6 +42,7 @@ class Server(http.server.BaseHTTPRequestHandler):
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
     root = Path(t) / "h"; (root / "app").mkdir(parents=True); shutil.copy(ROOT / "first_run.py", root / "app")
+    if MAC: (root / "app/mac").mkdir(); shutil.copy(ROOT / "mac/setup_mac.py", root / "app/mac")
     sv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
     threading.Thread(target=sv.serve_forever, daemon=True).start(); url = f"http://127.0.0.1:{sv.server_port}/m"
     m, part = root / "models/m.bin", root / "models/m.bin.part"

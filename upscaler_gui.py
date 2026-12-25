@@ -5,7 +5,10 @@ from pathlib import Path
 HERE = Path(os.path.abspath(__file__)).parent; sys.dont_write_bytecode = True     # (not resolve(): keeps the launcher's short path)
 LOCAL = HERE / "gui_local.json"                                  # this PC's model folders: {"RECAVSR_MODELS_DIR": "...", ...}
 if (HERE / "portable").exists():                                 # the release folder: everything stays inside it (first_run.py)
-    sys.path.insert(0, str(HERE)); import first_run; first_run.portable_env()
+    sys.path.insert(0, str(HERE))
+    if sys.platform == "darwin": sys.path.insert(0, str(HERE / "mac")); import setup_mac as first_run
+    else: import first_run
+    first_run.portable_env()
     STARTED = False                                              # pythonw has no console: errors go to data/app.log
 
     def crashed(kind, e, tb):
@@ -22,10 +25,17 @@ if LOCAL.exists():
 sys.path[:0] = [os.environ.get("UPSCALER_GUI_DEPS", str(HERE / ".gui_deps")), str(HERE / "gui")]
 os.environ.setdefault("QSG_RENDER_LOOP", "basic")               # one thread draws: Python items can't deadlock with a render thread
 os.environ.setdefault("QT_D3D_NO_VBLANK_THREAD", "1")           # Qt's vblank thread never fires on some PCs (virtual monitors): no picture at all
-from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtCore import QEvent, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType
 from PySide6.QtQuick import QQuickItem
+
+
+class MacApp(QGuiApplication):
+    """macOS hands over a video dropped on the Dock icon, or opened with Heimdall, as an event"""
+    def event(self, e):
+        if e.type() == QEvent.FileOpen and e.file(): QTimer.singleShot(0, lambda f=e.file(): self.open(f)); return True
+        return super().event(e)
 
 
 def build(argv):
@@ -34,9 +44,10 @@ def build(argv):
     import ctypes
     try: ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Heimdall")      # the taskbar shows our icon, not Python's
     except (AttributeError, OSError): pass
-    ui = QGuiApplication(argv); ui.setApplicationName("Heimdall"); ui.setWindowIcon(QIcon(str(HERE / "gui" / "icons" / "heimdall.ico")))
+    ui = (MacApp if A.MAC else QGuiApplication)(argv); ui.setApplicationName("Heimdall")
+    if not (A.MAC and (HERE / "portable").exists()): ui.setWindowIcon(QIcon(str(HERE / "gui" / "icons" / "heimdall.ico")))      # (Heimdall.app has its own)
     qmlRegisterType(player.VideoPane, "Upscaler", 1, 0, "VideoPane")
-    a = A.App(); e = QQmlApplicationEngine(); c = e.rootContext(); c.setContextProperty("App", a); c.setContextProperty("Player", a.player)
+    a = A.App(); ui.open = a.open; e = QQmlApplicationEngine(); c = e.rootContext(); c.setContextProperty("App", a); c.setContextProperty("Player", a.player)
     c.setContextProperty("Render", a.render)
     c.setContextProperty("Fixer", a.fixer); c.setContextProperty("Loop", a.fixer.loop)
     e.load(QUrl.fromLocalFile(str(HERE / "gui" / "qml" / "Main.qml")))            # (loadData deadlocks with Python types)

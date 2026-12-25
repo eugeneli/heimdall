@@ -113,7 +113,7 @@ Window {
             Btn { visible: App.isOpen; icon: "settings"; hint: "Settings"; on: root.settingsOpen; onClicked: root.settingsOpen = !root.settingsOpen }
             Btn { visible: App.isOpen && !Render.locked; text: App.partInfo.on ? "Render part" : "Render video"; hint: App.partInfo.text; primary: true; active: App.canPreview && !root.job.busy && !root.fixing && Fixer.strip.state !== "running" && Fixer.strip.state !== "review"; onClicked: Render.start() }
         }
-        Rectangle { visible: App.isOpen; width: 1; height: 26; color: Theme.line; anchors { verticalCenter: parent.verticalCenter; right: caps.left; rightMargin: 4 } }
+        Rectangle { visible: App.isOpen && caps.visible; width: 1; height: 26; color: Theme.line; anchors { verticalCenter: parent.verticalCenter; right: caps.left; rightMargin: 4 } }
         Row {
             id: caps; anchors.right: parent.right; visible: Qt.platform.os !== "osx"; width: visible ? implicitWidth : 0      // (macOS draws its own)
             WinBtn { icon: "win_min"; hint: "Minimize"; onClicked: root.showMinimized() }
