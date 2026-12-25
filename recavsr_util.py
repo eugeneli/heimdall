@@ -4,7 +4,6 @@
   scan(src, cache)      -> {"frames", "cuts", "t0"}: frame count + scene cuts, 16 parallel decoders (scan_worker.py)
   shots(a, b, cuts)     -> [(a0, b0), ...] shot ranges covering [a, b) exactly
   add_audio / assemble  -> a finished video (or its parts) together with the source audio
-  concat(parts, out)    -> lossless packet concat at exact CFR
   packets(path)         -> number of video packets (frame count of an x264 bframes=0 file)
 """
 import bisect, hashlib, itertools, json, os, shutil, subprocess, sys, time
@@ -17,9 +16,6 @@ import numpy as np
 import deinterlace                                  # av.open() also reads interlaced videos as progressive ones (*.dei)
 
 HERE = Path(__file__).resolve().parent
-STD_FPS = [Fraction(24000, 1001), Fraction(24), Fraction(25), Fraction(30000, 1001), Fraction(30), Fraction(50),
-           Fraction(60000, 1001), Fraction(60)]
-
 
 
 def video_copy_stream(o, v):
@@ -29,6 +25,7 @@ def video_copy_stream(o, v):
         return o.add_stream_from_template(v)
     except av.codec.codec.UnknownCodecError:
         return o.add_stream_from_template(v, opaque=True)
+
 
 def say(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
@@ -42,7 +39,7 @@ def snap_fps(v):
     """the stream's frame rate, snapped to a standard one. Frame numbers from timestamps must use this: millisecond-rounded
     timestamps make average_rate slightly off, which adds up to several frames over a movie."""
     rate = float(v.average_rate)
-    best = min(STD_FPS, key=lambda f: abs(float(f) - rate))
+    best = min(deinterlace.STD, key=lambda f: abs(float(f) - rate))
     return best if abs(float(best) - rate) < 0.01 else Fraction(v.average_rate)
 
 
@@ -54,11 +51,9 @@ def probe(src):
     h = v.height // 2 * 2
     w = int(round(v.width * float(sar) / 2)) * 2
     fps = snap_fps(v)
-    has_audio = bool(c.streams.audio)
-    rw, rh = v.width // 2 * 2, v.height // 2 * 2
     cc = v.codec_context; hd = deinterlace.matrix(cc) != cc.colorspace                   # HD that doesn't name its colour matrix
     c.close()
-    return dict(untagged_hd=hd, width=w, height=h, raw_width=rw, raw_height=rh, fps=fps, has_audio=has_audio)
+    return dict(untagged_hd=hd, width=w, height=h, fps=fps)
 
 
 def first_pts(src):
@@ -84,7 +79,9 @@ KEPT = ("index", "scan_", "faces_", "pose_", "dense_", "fw_", "tilted_", "risky_
 def drop_broken(folder):
     """delete stored results that can't be read (the power went while they were written): they are made again"""
     for f in [f for f in Path(folder).glob("*.*") if f.suffix in (".json", ".npy") and f.name.startswith(KEPT) and f.name.count(".") == 1]:
-        try: json.loads(f.read_bytes()) if f.suffix == ".json" else np.load(f, mmap_mode="r")
+        try:
+            if f.suffix == ".json": json.loads(f.read_bytes())
+            else: np.load(f, mmap_mode="r")
         except (ValueError, EOFError):
             say(f"{f.name} is damaged and will be made again"); f.unlink()
             if f.name.startswith(("tilted_", "risky_")): f.with_name("fw_" + f.name.split("_", 1)[1]).unlink(missing_ok=True)
@@ -113,10 +110,9 @@ def scan(src, cache_dir=None, nproc=None, on=None):
     skey = source_key(src)
     cache_dir = Path(cache_dir or HERE / "scan_cache").resolve()
     cache_dir.mkdir(exist_ok=True)
-    for cache in (cache_dir / f"scan_{skey}.json",):
-        if cache.exists():
-            return json.loads(cache.read_text())
     cache = cache_dir / f"scan_{skey}.json"
+    if cache.exists():
+        return json.loads(cache.read_text())
     nproc = nproc or max(1, min(os.cpu_count() or 1, 16))
     say(f"scanning source for frame count and scene cuts (once, {nproc} parallel decoders)...")
     c = av.open(src)
@@ -143,13 +139,16 @@ def scan(src, cache_dir=None, nproc=None, on=None):
     done = n - int(sum(size[k] for k in todo)); told = 0.
     while todo or going:
         while todo and len(going) < nproc:
-            k = todo.pop(0); going[k] = subprocess.Popen([sys.executable, "-I", str(HERE / "scan_worker.py"), src, str(bounds[k]), str(bounds[k + 1]), str(files[k])], cwd=str(HERE), stdin=subprocess.DEVNULL)
+            k = todo.pop(0)
+            going[k] = subprocess.Popen([sys.executable, "-I", str(HERE / "scan_worker.py"), src, str(bounds[k]), str(bounds[k + 1]),
+                                         str(files[k])], cwd=str(HERE), stdin=subprocess.DEVNULL)
         time.sleep(.1)
         for k, p in list(going.items()):
             if p.poll() is None: continue
             del going[k]; done += int(size[k])
             if p.returncode:
-                [q.kill() for q in going.values()]; sys.exit("scan worker failed")
+                for q in going.values(): q.kill()
+                sys.exit("scan worker failed")
         if on and time.time() - told > 1: told = time.time(); on((done + sum(count(k) for k in going)) / n)
     try: parts = [np.load(f) for f in files]
     except Exception: shutil.rmtree(tmp, ignore_errors=True); raise
@@ -162,7 +161,8 @@ def scan(src, cache_dir=None, nproc=None, on=None):
         d.append(dk); h.append(hk)
     d, h = np.concatenate(d), np.concatenate(h)
     if len(d) != n:
-        [z.close() for z in parts]; shutil.rmtree(tmp, ignore_errors=True)
+        for z in parts: z.close()
+        shutil.rmtree(tmp, ignore_errors=True)
         sys.exit(f"scan decoded {len(d)} frames but the file has {n} packets")
     for z in parts:
         z.close()
@@ -196,7 +196,8 @@ def audio_copied(src):
     """does add_audio copy this source's audio unchanged (MP3, AAC 48 kHz stereo)? MP4 has no MP3 below 16 kHz"""
     with av.open(str(src)) as c:
         a = c.streams.audio[0]
-        return (a.codec_context.name in ("mp3", "mp3float") and a.rate >= 16000) or (a.codec_context.name == "aac" and a.rate == 48000 and a.layout.name == "stereo")
+        return (a.codec_context.name in ("mp3", "mp3float") and a.rate >= 16000) or (a.codec_context.name == "aac" and a.rate == 48000
+                                                                                     and a.layout.name == "stereo")
 
 
 def _copied(s, t_from, duration):
@@ -237,7 +238,8 @@ def _encoded(s, ao, t_from, duration):
                     if late > 50: return
                     continue
                 late, begun = 0, True; yield f, t
-    new = lambda: av.AudioResampler(format="fltp", layout="stereo", rate=48000); rs, n, kind, extra = new(), 0, None, 0; it = frames(); ahead = collections.deque(x for x in [next(it, None)] if x)
+    new = lambda: av.AudioResampler(format="fltp", layout="stereo", rate=48000); rs, n, kind, extra = new(), 0, None, 0; it = frames()
+    ahead = collections.deque(x for x in [next(it, None)] if x)
 
     def out(g):
         nonlocal n, extra
@@ -260,7 +262,8 @@ def _encoded(s, ao, t_from, duration):
             for g in rs.resample(None) or (): yield from out(g)
             rs = new(); gap = round((t - t_from) * 48000) - n
             while gap > 0:
-                k = min(gap, 48000); g = av.AudioFrame.from_ndarray(np.zeros((2, k), np.float32), format="fltp", layout="stereo"); g.sample_rate = 48000; gap -= k; yield from out(g)
+                k = min(gap, 48000); g = av.AudioFrame.from_ndarray(np.zeros((2, k), np.float32), format="fltp", layout="stereo")
+                g.sample_rate = 48000; gap -= k; yield from out(g)
         for g in rs.resample(f): yield from out(g)
     if bad[0]: say(f"  audio: skipped {bad[0]} corrupt source audio packet(s) during AAC transcode")
     yield from ao.encode(None)
@@ -286,7 +289,8 @@ def assemble(src, video, template, out, t_from, duration):
 
 def add_audio(src, video, out, t_from, duration):
     """the finished pictures (a file, removed afterwards) + the source's sound -> out: see assemble()"""
-    with av.open(str(video)) as c: mode = assemble(src, (p for p in c.demux(c.streams.video[0]) if p.dts is not None), c.streams.video[0], out, t_from, duration)
+    with av.open(str(video)) as c:
+        mode = assemble(src, (p for p in c.demux(c.streams.video[0]) if p.dts is not None), c.streams.video[0], out, t_from, duration)
     os.remove(video); return mode
 
 
@@ -303,11 +307,3 @@ def joined(parts, fps, on=None):
                 p.pts = p.dts = round(Fraction(n) / fps / p.time_base); n += 1
                 if on and n % 500 == 0: on(n)
                 yield p
-
-
-def concat(parts, out, fps):
-    """Lossless packet concat"""
-    with av.open(str(parts[0])) as first, av.open(str(out), "w") as o:
-        vo = video_copy_stream(o, first.streams.video[0]); n = 0
-        for p in joined(parts, fps): p.stream = vo; o.mux(p); n += 1
-    return n

@@ -76,8 +76,8 @@ def scan_faces(src, scan, cache, on=None):
         for l in old.read_text().split("\n"):
             try: have.append(json.loads(l))
             except ValueError: break
-    W = sorted(want); have = [x for k, x in enumerate(have) if x["idx"] == W[100 * k:100 * k + 100]]; B = len(have)
-    while have and [x["idx"] for x in have] != [W[100 * k:100 * k + 100] for k in range(len(have))]: have.pop(); B = len(have)
+    W = sorted(want); have = [x for k, x in enumerate(have) if x["idx"] == W[100 * k:100 * k + 100]]
+    while have and [x["idx"] for x in have] != [W[100 * k:100 * k + 100] for k in range(len(have))]: have.pop()
     old.write_text("".join(json.dumps(x) + "\n" for x in have)); idx, faces, th = ([z for x in have for z in x[k]] for k in ("idx", "faces", "thumb"))
     if on and idx: on(list(idx), list(faces), len(W))
     c = av.open(str(src)); v = c.streams.video[0]; v.thread_type = "AUTO"; buf, fut, at, i = [], [], [], -1; first = idx[-1] + 1 if idx else 0
@@ -88,11 +88,14 @@ def scan_faces(src, scan, cache, on=None):
             z, ix, t = fut.pop(0); r = z.result(); idx.extend(ix); faces.extend(r); th.extend(t)
             with open(old, "a") as f: f.write(json.dumps(dict(idx=ix, faces=r, thumb=t)) + "\n")
     if first > 2000:
-        import deinterlace; pts = sorted(p.pts for p in deinterlace.shown(c, v)); go = pts[first]; i = first - 1; it = deinterlace.frames_at(c, v, pts[first - 30], go)
+        import deinterlace; pts = sorted(p.pts for p in deinterlace.shown(c, v)); go = pts[first]; i = first - 1
+        it = deinterlace.frames_at(c, v, pts[first - 30], go)
     else: go, it = None, c.decode(v)
     with ThreadPoolExecutor(5) as ex:
         def submit():
-            ix = list(at); z = ex.submit(_detect, list(buf)); fut.append((z, ix, [cv2.resize(g, (32, 18), interpolation=cv2.INTER_AREA).ravel().tolist() for g in buf])); buf.clear(); at.clear()
+            ix = list(at); z = ex.submit(_detect, list(buf))
+            fut.append((z, ix, [cv2.resize(g, (32, 18), interpolation=cv2.INTER_AREA).ravel().tolist() for g in buf])); buf.clear()
+            at.clear()
             if on: z.add_done_callback(lambda z: z.exception() or on(ix, z.result(), len(want)))
             collect(8)
         for f in it:
@@ -103,7 +106,8 @@ def scan_faces(src, scan, cache, on=None):
                 if len(buf) == 100: submit()
         if buf: submit()
         collect(0)
-    d = dict(w=v.width, h=v.height, edges=e, idx=idx, faces=faces, thumb=th); half = cache.with_suffix(".new"); half.write_text(json.dumps(d)); os.replace(half, cache); c.close(); old.unlink(missing_ok=True); return d
+    d = dict(w=v.width, h=v.height, edges=e, idx=idx, faces=faces, thumb=th); half = cache.with_suffix(".new")
+    half.write_text(json.dumps(d)); os.replace(half, cache); c.close(); old.unlink(missing_ok=True); return d
 
 
 def pieces(edges, d, th):
@@ -124,7 +128,8 @@ def pieces(edges, d, th):
                 m = np.flatnonzero((idx >= cs[i]) & (idx < cs[i + 1])); near = np.abs(idx - cs[i]) < LOOK
                 t, g = np.flatnonzero(near & (big > 0) & (big < th)), np.flatnonzero(near & (big >= th))
                 if len(m) and len(t):
-                    ct = np.sort(TH[m] @ TH[t].T, 1)[:, -min(3, len(t)):].mean(1); cg = np.sort(TH[m] @ TH[g].T, 1)[:, -min(3, len(g)):].mean(1) if len(g) else np.zeros(len(m))
+                    ct = np.sort(TH[m] @ TH[t].T, 1)[:, -min(3, len(t)):].mean(1)
+                    cg = np.sort(TH[m] @ TH[g].T, 1)[:, -min(3, len(g)):].mean(1) if len(g) else np.zeros(len(m))
                     own = t[(idx[t] >= a) & (idx[t] < b)]   # small faces elsewhere in this very shot: a looser match is enough
                     if np.median(ct) > SAME and np.median(ct - cg) > -.05: R[i] = "T"
                     elif len(own) >= 2 and "R" not in R and np.median((TH[m] @ TH[own].T).max(1)) > .4: R[i] = "T"

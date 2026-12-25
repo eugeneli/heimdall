@@ -9,20 +9,16 @@ import json, os, sys, threading, time
 from pathlib import Path
 
 ROOT, DATA = Path(__file__).resolve().parents[1], Path(sys.argv[1])
-OUT = os.fdopen(os.dup(1), "w", encoding="utf8", buffering=1); os.dup2(2, 1); sys.stdout = sys.stderr
-IN = os.fdopen(os.dup(0), "r", encoding="utf8"); _nul = os.open(os.devnull, os.O_RDONLY); os.dup2(_nul, 0)   # on Windows a thread waiting on
-#                                       stdin blocks every library and child process that only looks at that handle
+sys.dont_write_bytecode = True; sys.path[:0] = [str(ROOT), str(ROOT / "gui")]
+from messages import IN, send
 os.environ["TRITON_DEFAULT_FP_FUSION"] = "1"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 KERNELS = Path(os.environ.setdefault("TRITON_CACHE_DIR", str(DATA / "kernels")))
-sys.dont_write_bytecode = True; sys.path[:0] = [str(ROOT), str(ROOT / "gui")]
 import sizing
-KERNEL_FILES, MORE_FILES, SKIP_FILES = 530, 175, 128       # files in the kernel cache after a first preview; files another AI size adds (only for the progress bar)
+from live import file_count
+# files in the kernel cache after a first preview; files another AI size adds (only for the progress bar)
+KERNEL_FILES, MORE_FILES, SKIP_FILES = 530, 175, 128
 BACK, OV = 3000, 8                          # frames searched backwards for the start of the shot; overlap of two pieces
-
-
-def send(event, **kw):
-    OUT.write(json.dumps(dict(event=event, **kw)) + "\n"); OUT.flush()
 
 
 class Cancelled(Exception): pass
@@ -39,7 +35,7 @@ def pipeline_args(H, src, out, size, S, worker, crf, extra=()):
     """the window's settings as the arguments of hybrid_recavsr.py"""
     import hybrid_span
     argv = ["x", src, str(out), "--engine-wh", "%dx%d" % tuple(size), "--out-wh", "%dx%d" % tuple(S["output"]), "--crf", str(crf), "--mc-lock", S["steady"], "--tone-anchor", str(S["match"]),
-            "--keep-detail", S.get("detail", "off"), "--grain", S.get("grain", "off"),
+            "--keep-detail", S["detail"], "--grain", S["grain"],
             "--tilted", "upright" if S["tilted"] == "on" else "off", "--worker", str(worker), *extra]
     if S["small_faces"] == "span" and hybrid_span.MODEL.exists(): argv.append("--span")
     if not S["deblock"]: argv.append("--no-deblock")
@@ -57,7 +53,8 @@ def pictures_ok(mean, src, pts):
         for f in deinterlace.frames_at(c, v, int(pts[max(0, min(want) - 30)]), int(pts[min(want)])) if want else ():
             i = int(np.searchsorted(pts, f.pts)) if f.pts is not None else -1
             if i in want:
-                y = f.reformat(width=320, height=240, format="rgb24").to_ndarray().astype(np.float32) @ np.array([.2126, .7152, .0722], np.float32); m, s = want.pop(i)
+                y = f.reformat(width=320, height=240, format="rgb24").to_ndarray().astype(np.float32) @ np.array([.2126, .7152, .0722], np.float32)
+                m, s = want.pop(i)
                 off.append((abs((m - 64) / 876 * 255 - float(y.mean())), ((s / 876 * 255) + 4) / (float(y.std()) + 4)))
             if not want: break
     finally: c.close()
@@ -67,11 +64,12 @@ def pictures_ok(mean, src, pts):
 
 class Engine:
     def __init__(self):
-        self.rt = None; self.lean, self.tight, self.learned, self.skip = False, set(), (), False; self.cancel = threading.Event(); self.id = None; self.before = self.compiled = 0
+        self.rt = None; self.lean, self.tight, self.learned, self.skip = False, set(), (), False; self.cancel = threading.Event()
+        self.id = None; self.before = self.compiled = 0
 
     # ---- progress
     def kernels(self):
-        return sum(len(f) for _, _, f in os.walk(KERNELS))
+        return file_count(KERNELS)
 
     def say(self, stage, done=0, total=0):
         if self.cancel.is_set(): raise Cancelled
@@ -111,8 +109,10 @@ class Engine:
         """luma and histogram differences of frames [a, b), by the pipeline's own scan worker"""
         import subprocess, numpy as np
         f = work / "shot.npz"; end = int(pts[b]) if b < len(pts) else -1
-        if subprocess.run([sys.executable, "-I", str(ROOT / "scan_worker.py"), src, str(int(pts[a])), str(end), str(f)], cwd=str(ROOT), stdin=subprocess.DEVNULL).returncode: raise Problem("This part of the video could not be read.")
-        with np.load(f) as z: d, h = z["d"].copy(), z["h"].copy()
+        if subprocess.run([sys.executable, "-I", str(ROOT / "scan_worker.py"), src, str(int(pts[a])), str(end), str(f)], cwd=str(ROOT),
+                          stdin=subprocess.DEVNULL).returncode:
+            raise Problem("This part of the video could not be read.")
+        with np.load(f) as z: d, h = z["d"], z["h"]
         if len(d) != b - a: raise Problem(f"The video is damaged here: {len(d)} of {b - a} frames can be read.")
         return d, h
 
@@ -143,7 +143,8 @@ class Engine:
             self.torch.cuda.set_per_process_memory_fraction(min(1.0, max(0.05, m["memory_gb"] / total)))
             import recavsr_util as U
             i = U.probe(m["file"]); wh = (i["width"], i["height"]); self.learned = m.get("learned", ())
-            tries = [(s, lean) for s in sizes for lean in (False, True) if not lean or self.resident(s, wh, m["memory_gb"]) >= 0]       # each size once more with all of the model waiting in normal memory
+            # each size once more with all of the model waiting in normal memory
+            tries = [(s, lean) for s in sizes for lean in (False, True) if not lean or self.resident(s, wh, m["memory_gb"]) >= 0]
             for k, (size, self.lean) in enumerate(tries):
                 r = None
                 try: r = self.render(m, S, size)
@@ -154,7 +155,7 @@ class Engine:
                 self.clean()                                                   # (only now nothing holds on to the broken-off render any more)
                 if k == len(tries) - 1: raise Problem("Not enough GPU memory. Close other programs or raise the limit in Settings.")
                 if tries[k + 1][0] != size: send("note", id=self.id, kind="stepped_down", size=list(size), next=list(tries[k + 1][0]))
-            if m["cmd"] == "build": Path(m["out"]).unlink(missing_ok=True); send("built", id=self.id, seconds=round(time.time() - t0, 2), kernels=self.kernels(), new=self.kernels() - self.before)
+            if m["cmd"] == "build": Path(m["out"]).unlink(missing_ok=True); send("built", id=self.id, kernels=self.kernels())
             else: send("preview_done", id=self.id, seconds=round(time.time() - t0, 2), optimized=self.compiled > 20, **r)
         finally: stop.set(); self.lean = False
 
@@ -171,7 +172,8 @@ class Engine:
                     for p in s.encode(av.VideoFrame.from_ndarray(a.astype(np.uint8), format="rgb24")): c.mux(p)
                 for p in s.encode(None): c.mux(p)
             os.replace(part, src)
-        index = work / f"test_{w}x{h}.npy"; part = work / "test.part.npy"      # one per size: the build before still has its own mapped, and Windows can't overwrite that
+        # one per size: the build before still has its own mapped, and Windows can't overwrite that
+        index = work / f"test_{w}x{h}.npy"; part = work / "test.part.npy"
         if not index.exists():
             with av.open(str(src)) as c: np.save(part, np.sort([p.pts for p in c.demux(video=0) if p.pts is not None]))
             os.replace(part, index)
@@ -179,7 +181,9 @@ class Engine:
 
     def resident(self, size, src, memory_gb):
         """how much of the model stays on the card (blocks of 30); the rest waits in normal memory"""
-        card = self.torch.cuda.get_device_name(); return -1 if self.lean or (tuple(size), tuple(src), self.skip, memory_gb) in self.tight else sizing.resident(*size, memory_gb - sizing.spare(card), self.learned, src, self.skip)
+        card = self.torch.cuda.get_device_name()
+        if self.lean or (tuple(size), tuple(src), self.skip, memory_gb) in self.tight: return -1
+        return sizing.resident(*size, memory_gb - sizing.spare(card), self.learned, src, self.skip)
 
     def settle(self):
         """let copies that are under way end before anything frees the memory they write to"""
@@ -213,7 +217,8 @@ class Engine:
         if a > s and (f0 - a < OV or e - a < 96): a -= HF.PIECE                # still inside the crossfade / last piece joined to the one before
         last = min([c for c in cuts if c >= f1] + [n])                         # 9 more frames: StaticLock looks ahead
         b = min(last, a + 21 + -(-max(0, f1 + 9 - a - 21) // 8) * 8); more = 0
-        if self.skip:                                                          # the frames shown are chosen, made and rendered as in the full render: that depends on a few after them
+        # the frames shown are chosen, made and rendered as in the full render: that depends on a few after them
+        if self.skip:
             import hybrid_skip as SK; more = SK.TAIL; r = max([s] + [c for c in cuts if c < f1 + 9]); r += (f1 + 8 - r) // HF.PIECE * HF.PIECE
             b = min(last, max(max(a, r) + SK.FIRST, f1 + 9 + more))
         if last - b < 4: b = last
@@ -228,7 +233,10 @@ class Engine:
                 import cv2
                 d = dict(idx=list(idx), faces=F, thumb=[cv2.resize(np.asarray(t), (32, 18), interpolation=cv2.INTER_AREA).ravel().tolist() for t in th])
                 known = HF.cache_file(work.parent, src)                        # the look at the whole video is there: route as the full render does
-                plan = HF.pieces([0] + m["cuts"] + [n], json.loads(known.read_text()), FX.LO - 2) if m.get("cuts") is not None and known.exists() else HF.pieces(edges, d, FX.LO - 2)      # 50 for the default limit of 52, as --small-face
+                # 50 for the default limit of 52, as --small-face
+                if m.get("cuts") is not None and known.exists():
+                    plan = HF.pieces([0] + m["cuts"] + [n], json.loads(known.read_text()), FX.LO - 2)
+                else: plan = HF.pieces(edges, d, FX.LO - 2)
                 for p, q, k in plan: skip[p:q] = k == "T"
             for f in ("json", "npy"):                                          # the same scan, read again by segment_weights
                 (run / f"dense_{a}_{b}.{f}").write_bytes((faces / f"dense_{a}_{b}.{f}").read_bytes())
@@ -246,12 +254,14 @@ class Engine:
             (run / f"mo_{a}_{b}.json").write_text(json.dumps(mo))
         out = Path(m["out"]); args = pipeline_args(H, src, out, size, S, run / "job.json", m.get("crf", 14))
         if S["small_faces"] == "span" and not args.span: send("note", id=self.id, kind="no_span")
-        args.resident = self.resident(size, (info["width"], info["height"]), m["memory_gb"]); args.face_dir = run; me = self; live = {}; total = b - a; mean = []
+        args.resident = self.resident(size, (info["width"], info["height"]), m["memory_gb"]); args.face_dir = run; me = self; live = {}
+        total = b - a; mean = []
 
         class Writer(self.writer_class):
             """the pipeline's writer + progress, cancel, a keyframe every 24 frames (quick scrubbing), a brightness check"""
             def __init__(w, *x, **k):
-                super().__init__(*x, **k); live["writer"] = w; w.s.codec_context.gop_size = 24; w.n_seen = 0; w.s.options = {**w.s.options, "x264-params": w.s.options["x264-params"] + ":keyint=24"}
+                super().__init__(*x, **k); live["writer"] = w; w.s.codec_context.gop_size = 24; w.n_seen = 0
+                w.s.options = {**w.s.options, "x264-params": w.s.options["x264-params"] + ":keyint=24"}
 
             def commit(w):
                 if w.n_seen % 16 == 0: p = w.stage[w.sn][:w.h].to(torch.int32).float(); mean.append((w.n_seen, p.mean(), p.std()))
@@ -261,18 +271,19 @@ class Engine:
         class Reader(self.reader_class):
             def __init__(r, *x, **k): live.setdefault("readers", []).append(r); super().__init__(*x, **k)
 
-        self.R.Writer, H.Reader = Writer, Reader; self.say("upscaling", 0, total); stats = run / "stats.json"; t = time.time(); part = Path(str(out) + ".part.mp4")
+        self.R.Writer, H.Reader = Writer, Reader; self.say("upscaling", 0, total); stats = run / "stats.json"; t = time.time()
+        part = Path(str(out) + ".part.mp4")
         try:
             H.render_segment(self.rt, args, info, self.R.settings(), dict(cuts=inner, frames=n), plan, a, b, out, stats)
         except BaseException:
             self.end_threads(live.get("readers", []), live.get("writer")); live.clear(); part.unlink(missing_ok=True); raise
         finally: self.R.Writer, H.Reader = self.writer_class, self.reader_class
         st = json.loads(stats.read_text()); live.clear()
-        if st["nan_count"] or not pictures_ok([(a + k, x, y) for k, x, y in mean], src, pts): out.unlink(missing_ok=True); raise Problem("The model gave a broken picture on this GPU, so it isn't supported yet.")
+        if st["nan_count"] or not pictures_ok([(a + k, x, y) for k, x, y in mean], src, pts):
+            out.unlink(missing_ok=True); raise Problem("The model gave a broken picture on this GPU, so it isn't supported yet.")
         self.clean()
-        lo = a if a in (0, s) else a + OV                                     # the warm-up of a piece in mid-shot is not what the render shows
-        hi = b if b == last else b - 9 - more
-        return dict(file=str(out), first=a, lo=min(lo, f0), hi=max(hi, f1), size=list(size), output=list(S["output"]), peak_gb=round(st["peak_reserved_gb"], 2), resident=args.resident, skip=self.skip, nan=st["nan_count"],
+        # shown is only what was asked for: the frames before it are the model's run-up, those after it what the last steps look ahead at
+        return dict(file=str(out), first=a, lo=f0, hi=f1, size=list(size), output=list(S["output"]), peak_gb=round(st["peak_reserved_gb"], 2), resident=args.resident, skip=self.skip, nan=st["nan_count"],
                     retries=st["alloc_retries"], render_s=round(time.time() - t, 2), rendered=total, certain=sure,
                     ms_per_frame=round(1000 * sum(st["sec"].values()) / total, 1), gpu=torch.cuda.get_device_name(), fps=[info["fps"].numerator, info["fps"].denominator])
 
@@ -280,7 +291,8 @@ class Engine:
     def upright(self, m, S, lo, hi, P, wh, cuts):
         """(hook that turns the tilted face inside the box upright or None, the pictures have that already)"""
         import numpy as np, hybrid_faces as HF, hybrid_upright as HU, av
-        H, FX, torch, rt, src = self.H, self.FX, self.torch, self.rt, m["file"]; d = Path(m["work"]) / "fixfaces"; d.mkdir(parents=True, exist_ok=True); FX.U.drop_broken(d); self.say("faces")
+        H, FX, torch, rt, src = self.H, self.FX, self.torch, self.rt, m["file"]; d = Path(m["work"]) / "fixfaces"
+        d.mkdir(parents=True, exist_ok=True); FX.U.drop_broken(d); self.say("faces")
         with av.open(src) as c: wc, hc = c.streams.video[0].width, c.streams.video[0].height
         n = m["total"]; idx, F, th = FX._scan_dense(src, n, np.zeros(n, bool), lo, hi, d); r = wh[0] / wc; keep, auto = [], False
         for f0, f1, z, t, c, pa, *q in FX.tilted(idx, F, FX.track(idx, F, th, [lo, hi], wc), 24, 400, 20, wh=(wc, hc)):
@@ -288,7 +300,8 @@ class Engine:
             if np.mean((np.abs(x[:, 1] - P[k, 0]) < P[k, 2] / 2) & (np.abs(x[:, 2] - P[k, 1]) < P[k, 3] / 2)) < .5: continue
             if S["tilted"] == "on" and S["face_limit"][1] <= z <= 130 and t >= 35 and q[1] < .25: auto = True; continue
             keep.append((f0, f1, z, t, [c[0] * r, c[1], c[2] * r, c[3]], pa, *q))
-        ew, eh = m["size"]; FC = rt.FC; a = pipeline_args(H, src, m["out"], m["size"], S, d / "job.json", 14); a.resident = self.resident(m["size"], wh, m["memory_gb"])
+        ew, eh = m["size"]; FC = rt.FC; a = pipeline_args(H, src, m["out"], m["size"], S, d / "job.json", 14)
+        a.resident = self.resident(m["size"], wh, m["memory_gb"])
         if not keep:
             if a.resident < sizing.BLOCKS: a.resident = min(a.resident, 0); H.setup_engine(rt, a); self.clean()      # the model isn't needed: out of the way
             return None, auto
@@ -317,47 +330,67 @@ class Engine:
         """the area of m["path"] (a box per frame, source pixels) as it is now and in every version that fits, as clips: raw_* (what gets
         blended in), view_* (zoomed in, following the box, for the comparison), full_* (the whole picture with the fix)"""
         import numpy as np, recavsr_util as U, hybrid_span, fixes as X
-        t0 = time.time(); self.learned, self.skip = m.get("learned", ()), False; self.load(); H, FX, R, torch = self.H, self.FX, self.R, self.torch; self.index_for(m["file"], m["index"]); S = m["settings"]; src, lo, hi, n = m["file"], m["lo"], m["hi"], m["hi"] - m["lo"]
+        t0 = time.time(); self.learned, self.skip = m.get("learned", ()), False; self.load()
+        H, FX, R, torch = self.H, self.FX, self.R, self.torch; self.index_for(m["file"], m["index"]); S = m["settings"]
+        src, lo, hi, n = m["file"], m["lo"], m["hi"], m["hi"] - m["lo"]
         torch.cuda.set_per_process_memory_fraction(min(1.0, max(.05, m["memory_gb"] / (torch.cuda.get_device_properties(0).total_memory / sizing.GB))))
-        info = U.probe(src); wh = (info["width"], info["height"]); ow, oh = m["output"]; fps = info["fps"]; out = Path(m["out"]); out.mkdir(parents=True, exist_ok=True)
-        P = np.array(m["path"], np.float32); whole = m["whole"]; Q = P * np.array([ow / wh[0], oh / wh[1]] * 2, np.float32); f = X.feather_of(Q, whole); rg = X.region_of(Q, f, (ow, oh))
-        (out / "fix.json").write_text(json.dumps(dict(lo=lo, hi=hi, out=[ow, oh], region=rg, feather=f, whole=whole, fade=[lo not in m["edges"], hi not in m["edges"]], path=np.round(Q, 2).tolist())), encoding="utf8")
-        H.Reader.deblock = bool(S["deblock"]); hook, auto = self.upright(m, S, lo, hi, P, wh, []); span = hybrid_span.MODEL.exists(); names = ["current"] + ["upright"] * bool(hook) + ["span"] * span + ["bicubic"]
+        info = U.probe(src); wh = (info["width"], info["height"]); ow, oh = m["output"]; fps = info["fps"]; out = Path(m["out"])
+        out.mkdir(parents=True, exist_ok=True)
+        P = np.array(m["path"], np.float32); whole = m["whole"]; Q = P * np.array([ow / wh[0], oh / wh[1]] * 2, np.float32)
+        f = X.feather_of(Q, whole); rg = X.region_of(Q, f, (ow, oh))
+        (out / "fix.json").write_text(json.dumps(dict(lo=lo, hi=hi, out=[ow, oh], region=rg, feather=f, whole=whole,
+                                                      fade=[lo not in m["edges"], hi not in m["edges"]], path=np.round(Q, 2).tolist())),
+                                      encoding="utf8")
+        H.Reader.deblock = bool(S["deblock"]); hook, auto = self.upright(m, S, lo, hi, P, wh, []); span = hybrid_span.MODEL.exists()
+        names = ["current"] + ["upright"] * bool(hook) + ["span"] * span + ["bicubic"]
         # the zoomed view: the picture's shape, the box in its middle, moving smoothly with it
         bw, bh = Q[:, 2].max(), Q[:, 3].max(); vh = max(1.7 * bh, 1.7 * bw * oh / ow, 200); vw = vh * ow / oh
         if whole or vh >= oh: vw, vh = ow, oh
-        vw, vh = int(vw) // 2 * 2, int(vh) // 2 * 2; k = np.hanning(19)[1:-1]; k /= k.sum(); V = np.stack([np.convolve(np.pad(Q[:, j], 8, mode="edge"), k, "valid") for j in (0, 1)], 1)
+        vw, vh = int(vw) // 2 * 2, int(vh) // 2 * 2; k = np.hanning(19)[1:-1]; k /= k.sum()
+        V = np.stack([np.convolve(np.pad(Q[:, j], 8, mode="edge"), k, "valid") for j in (0, 1)], 1)
         V = np.stack([np.clip(V[:, 0] - vw / 2, 0, ow - vw), np.clip(V[:, 1] - vh / 2, 0, oh - vh)], 1).astype(int) // 2 * 2
         dev, F, M = self.rt.device, self.rt.F, (876., 896.); lw = torch.tensor([.2126, .7152, .0722], device=dev).view(3, 1, 1); W, readers = {}, []
 
         def planes(x):                                                         # (3, H, W) in 0..1 -> I420 10 bit, as hybrid_facefix.Mixer
-            Y = (x * lw).sum(0); B = F.avg_pool2d(torch.stack([(x[2] - Y) / 1.8556, (x[0] - Y) / 1.5748])[None], 2)[0]; return torch.cat([64 + M[0] * Y, (512 + M[1] * B).reshape(oh // 2, ow)])
+            Y = (x * lw).sum(0); B = F.avg_pool2d(torch.stack([(x[2] - Y) / 1.8556, (x[0] - Y) / 1.5748])[None], 2)[0]
+            return torch.cat([64 + M[0] * Y, (512 + M[1] * B).reshape(oh // 2, ow)])
 
         def rgb8(I):
-            Y = (I[:oh] - 64) / M[0]; B = F.interpolate((I[oh:].reshape(1, 2, oh // 2, ow // 2) - 512) / M[1], size=(oh, ow), mode="bilinear")[0]; r, b = Y + 1.5748 * B[1], Y + 1.8556 * B[0]
+            Y = (I[:oh] - 64) / M[0]
+            B = F.interpolate((I[oh:].reshape(1, 2, oh // 2, ow // 2) - 512) / M[1], size=(oh, ow), mode="bilinear")[0]
+            r, b = Y + 1.5748 * B[1], Y + 1.8556 * B[0]
             return (torch.stack([r, (Y - .2126 * r - .0722 * b) / .7152, b], -1).clamp(0, 1) * 255).round().to(torch.uint8)
 
         def turned(I, i):                                                      # only what the upright run changes
             c = rgb8(I); a = planes(c.permute(2, 0, 1).float() / 255); hook(i, c); return I + planes(c.permute(2, 0, 1).float() / 255) - a
         big = lambda s: F.interpolate(s.to(dev).permute(2, 0, 1)[None].float(), size=(oh, ow), mode="bicubic").clamp(0, 255)[0] / 255
         host = lambda I: I.add(.5).clamp(0, 1023).to(torch.int32).cpu().numpy().astype(np.uint16)
-        self.say("versions", 0, n); mix = FX.Mixer(torch, F, dev, H.Fixer, wh, (ow, oh), {}, None, span); base = X.Clip(m["base"]["file"], m["base"]["first"]); masks = X.Patch(out, "current")
+        self.say("versions", 0, n); mix = FX.Mixer(torch, F, dev, H.Fixer, wh, (ow, oh), {}, None, span)
+        base = X.Clip(m["base"]["file"], m["base"]["first"]); masks = X.Patch(out, "current")
         try:
             for v in names: W["raw_" + v] = X.Out(out / f"raw_{v}.mp4", rg[2], rg[3], fps, 4); W["view_" + v] = X.Out(out / f"view_{v}.mp4", vw, vh, fps, 12)
             for v in names[1:]: W["full_" + v] = X.Out(out / f"full_{v}.mp4", ow, oh, fps, 14)
-            W["view_original"] = X.Out(out / "view_original.mp4", vw, vh, fps, 12); readers += [H.Reader(src, lo, n, wh, torch), R.Reader(src, lo, n, wh, torch)]
+            W["view_original"] = X.Out(out / "view_original.mp4", vw, vh, fps, 12)
+            readers += [H.Reader(src, lo, n, wh, torch), R.Reader(src, lo, n, wh, torch)]
             with torch.inference_mode():
                 for i in range(n):
                     if i % 4 == 0: self.say("versions", i, n)
-                    s, o = readers[0].get(), readers[1].get(); b = base.get(lo + i); cx, cy, w, h = map(float, P[i]); z = (*map(int, V[i]), vw, vh); mk = masks.mask(lo + i)
-                    W["raw_current"].add(X.cut_out(b, *rg)); W["view_current"].add(X.cut_out(b, *z)); W["view_original"].add(X.cut_out(host(planes(big(o))), *z))
+                    s, o = readers[0].get(), readers[1].get(); b = base.get(lo + i); cx, cy, w, h = map(float, P[i])
+                    z = (*map(int, V[i]), vw, vh); mk = masks.mask(lo + i)
+                    W["raw_current"].add(X.cut_out(b, *rg)); W["view_current"].add(X.cut_out(b, *z))
+                    W["view_original"].add(X.cut_out(host(planes(big(o))), *z))
                     for v in names[1:]:
-                        I = planes(big(s)) if v == "bicubic" else planes(mix._face(i, s, [(cx, cy, max(w, h) / 2, 1.)])[0]) if v == "span" else turned(torch.from_numpy(b.astype(np.int32)).to(dev).float(), i)
+                        if v == "bicubic": I = planes(big(s))
+                        elif v == "span": I = planes(mix._face(i, s, [(cx, cy, max(w, h) / 2, 1.)])[0])
+                        else: I = turned(torch.from_numpy(b.astype(np.int32)).to(dev).float(), i)
                         raw = X.cut_out(host(I), *rg); y = b.copy(); X.put_in(y, raw, mk, rg)
                         W["raw_" + v].add(raw); W["full_" + v].add(y); W["view_" + v].add(X.cut_out(y, *z))
         finally:
-            self.end_threads(readers, None); base.close(); [w.close() for w in W.values()]
-        self.clean(); send("fix_done", id=self.id, versions=names, upright_already=auto, size=[vw, vh], seconds=round(time.time() - t0, 2), peak_gb=round(torch.cuda.max_memory_reserved() / 2 ** 30, 2))
+            self.end_threads(readers, None); base.close()
+            for w in W.values(): w.close()
+        self.clean()
+        send("fix_done", id=self.id, versions=names, upright_already=auto, size=[vw, vh], seconds=round(time.time() - t0, 2),
+             peak_gb=round(torch.cuda.max_memory_reserved() / 2 ** 30, 2))
 
     # ---- main loop
     def run(self):
@@ -381,13 +414,15 @@ class Engine:
                 if self.id is not None and self.id in off: raise Cancelled
                 if m.get("cmd") == "preview": self.preview(m)
                 elif m.get("cmd") == "build": self.build(m)
-                elif m.get("cmd") == "fix": self.fix(m)
-                else: send("error", id=self.id, kind="unknown_command", text=str(m.get("cmd")))
+                else: self.fix(m)
             except Cancelled: self.clean_safe(); send("cancelled", id=self.id)
             except Problem as e: self.clean_safe(); send("error", id=self.id, kind="problem", text=str(e))
             except Exception as e:
-                import traceback; traceback.print_exc(); sys.stderr.flush(); text = f"{type(e).__name__}: {e}"; full = type(e).__name__ == "OutOfMemoryError"; del e; self.clean_safe()
-                send("error", id=self.id, **(dict(kind="problem", text="Not enough GPU memory. Close other programs or raise the limit in Settings.") if full else dict(kind="crash", text=text[:300])))
+                import traceback; traceback.print_exc(); sys.stderr.flush(); text = f"{type(e).__name__}: {e}"
+                full = type(e).__name__ == "OutOfMemoryError"; del e; self.clean_safe()
+                send("error", id=self.id, **(dict(kind="problem",
+                                                  text="Not enough GPU memory. Close other programs or raise the limit in Settings.")
+                                             if full else dict(kind="crash", text=text[:300])))
             self.id = None
 
     def clean_safe(self):

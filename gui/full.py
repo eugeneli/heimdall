@@ -18,6 +18,7 @@ sys.dont_write_bytecode = True; sys.path.insert(0, str(Path(__file__).resolve().
 import engine as EN                                # sets up the output, the kernel cache and the import path; loads no torch
 import fixes, live, sizing
 from engine import Problem, ROOT
+from live import lock_name, read_json
 
 PART_MIN, PART_MAX = 1000, 2000                    # frames per part: ends at the first cut after PART_MIN, else at PART_MAX
 SEG = 3000                                         # the pipeline's segments: shorter than its 6000, so the first picture comes sooner
@@ -27,16 +28,6 @@ KEEP_FREE_GB = 1.0
 
 
 class Stop(Exception): pass
-
-
-def read_json(p, default=None):
-    try: return json.loads(Path(p).read_text(encoding="utf8"))
-    except (OSError, ValueError): return default
-
-
-def lock_name(d):
-    import hashlib
-    return "Local\\upscaler_render_" + hashlib.sha1(str(Path(d).resolve()).lower().encode()).hexdigest()[:16]
 
 
 class Full:
@@ -80,15 +71,21 @@ class Full:
         if HF.CV not in sys.path: sys.path.append(HF.CV)
         HP.DIR = self.d; self.E.index_for(m["file"], self.d / "index.npy"); FX.LO, FX.HI = S["face_limit"]; self.src = m["file"]; self.info = U.probe(self.src)
         if S["format"] == "av1": os.environ["RENDER_CODEC"], os.environ["SVT_CRF"] = "av1", str(S["crf"])
-        extra = ["--seg", str(SEG), "--small-face", str(0 if S["small_faces"] == "ai" else FX.LO - 2), "--start", str(m.get("start", 0)), "--frames", str(m.get("frames", 0))]
+        extra = ["--seg", str(SEG), "--small-face", str(0 if S["small_faces"] == "ai" else FX.LO - 2), "--start", str(m.get("start", 0)),
+                 "--frames", str(m.get("frames", 0))]
         extra += ["--codec", "av1", "--av1-crf", str(S["crf"])] if S["format"] == "av1" else []
-        self.blend = S["small_faces"] != "ai"; self.a = a = EN.pipeline_args(H, self.src, m["out"], m["size"], S, self.d / "x" / "jobs.json", S["crf"] if S["format"] == "x264" else 14, extra)
-        if S["small_faces"] == "span" and not a.span: self.put(note="no_span")
+        self.blend = S["small_faces"] != "ai"
+        self.a = a = EN.pipeline_args(H, self.src, m["out"], m["size"], S, self.d / "x" / "jobs.json",
+                                      S["crf"] if S["format"] == "x264" else 14, extra)
+        notes = ["no_span"] if S["small_faces"] == "span" and not a.span else []
         a.no_face_blend = not self.blend and a.tilted == "off"
         if self.blend and not a.no_pose:
             import torch
-            if not (Path(torch.hub.get_dir()) / "checkpoints" / "keypointrcnn_resnet50_fpn_coco-fc266e95.pth").exists(): a.no_pose = a.no_pose_model = True; self.put(note="no_pose")   # never download by itself
+            # never download by itself
+            if not (Path(torch.hub.get_dir()) / "checkpoints" / "keypointrcnn_resnet50_fpn_coco-fc266e95.pth").exists():
+                a.no_pose = a.no_pose_model = True; notes.append("no_pose")
         if not self.blend: a.no_pose = True
+        self.put(notes=notes)
         self.scan, self.total, self.A, self.B, self.plan, self.segs, self.work = H.prepare(a, self.info, self.d, self.d)
         self.work.mkdir(exist_ok=True); (self.work / "plan.json").write_text(json.dumps(self.plan)); (self.work / "scan.json").write_text(json.dumps(self.scan))
         P = [fixes.Patch(**p) for p in m.get("fixes", [])]; self.fixes = [p for p in P if p.out == tuple(S["output"])]
@@ -144,7 +141,8 @@ class Full:
         a, b = self.groups[g]
         if self.HP.ensure(self.src, a, b, gpu=False) is None:
             self.put(stage="heads", heads=0, now=True); out = self.d / f"pose_{self.U.source_key(self.src)}_{a}_{b}.json"
-            p = subprocess.Popen([sys.executable, "-I", "-X", "utf8", str(ROOT / "hybrid_pose.py"), self.src, str(out), "--start", str(a), "--end", str(b)], cwd=str(ROOT), stdin=subprocess.DEVNULL)
+            p = subprocess.Popen([sys.executable, "-I", "-X", "utf8", str(ROOT / "hybrid_pose.py"), self.src, str(out), "--start", str(a),
+                                  "--end", str(b)], cwd=str(ROOT), stdin=subprocess.DEVNULL)
             def ended():
                 try: x = min(1., int(out.with_suffix(".count").read_text()) / max(1, b - a)); self.put(heads=x, prep=.1 + .4 * x)
                 except (OSError, ValueError): pass
@@ -162,7 +160,9 @@ class Full:
         c = max([s["a"]] + [k for k in self.scan["cuts"] if s["a"] < k <= x])
         if c == x: return x
         lo = max(c, x - WARM); T = read_json(self.work / f"tilted_{s['a']}_{s['b']}.json", []) if self.a.tilted == "upright" else []
-        while (t := min((max(c, t[0] - 8) for t in T if t[0] - 8 < lo <= t[1] + 8), default=lo)) < lo: lo = t      # upright faces are redone from where they appear
+        # upright faces are redone from where they appear
+        while (t := min((max(c, t[0] - 8) for t in T if t[0] - 8 < lo <= t[1] + 8), default=lo)) < lo:
+            lo = t
         return max(p[0] for p in self.plan if c <= p[0] <= lo)
 
     def derive(self, s, a1):
@@ -178,7 +178,8 @@ class Full:
 
     def stretch(self, s, x):
         """render frames [x, s.b): everything that gets finished is kept, however this ends"""
-        E, H, R, a, W = self.E, self.H, self.E.R, self.a, self.work; A1, B = self.warm_start(s, x), s["b"]; n = B - A1; me = self; seen = {}; before = self.done_frames()
+        E, H, R, a, W = self.E, self.H, self.E.R, self.a, self.work; A1, B = self.warm_start(s, x), s["b"]; n = B - A1; me = self; seen = {}
+        before = self.done_frames()
         if not a.no_face_blend:
             f, err = W / f"fw_{s['a']}_{B}.json", W / "fw_error.txt"
             if not f.exists(): self.put(stage="faces", prep=.7, now=True)
@@ -188,7 +189,7 @@ class Full:
             self.wait(ready)
         run = W
         if A1 != s["a"]:
-            if a.mc_lock == "auto": self.HM().segment_motion(self.src, s["a"], B, self.scan["cuts"], W)
+            if a.mc_lock == "auto": import hybrid_motion; hybrid_motion.segment_motion(self.src, s["a"], B, self.scan["cuts"], W)
             run = self.derive(s, A1)
         a.worker = str(run / "jobs.json"); a.face_dir = None if a.no_face_blend else run
         cuts = self.scan["cuts"]; self.clock.clear(); self.put(stage="upscaling" if A1 == x else "catching_up", prep=.85, now=True)
@@ -256,16 +257,17 @@ class Full:
         except BaseException:
             E.end_threads(seen.get("readers", []), seen.get("writer")); raise
         finally:
-            R.Writer, R.Post, R.sl_median, H.Reader = E.writer_class, old_post, old_median, E.reader_class; [(f.close(), f.undo or fixes.accept(f.folder)) for f in self.fixes]; first = seen["writer"].last[0] if "writer" in seen else x; seen.clear()
+            R.Writer, R.Post, R.sl_median, H.Reader = E.writer_class, old_post, old_median, E.reader_class
+            for f in self.fixes:
+                f.close()
+                if not f.undo: fixes.accept(f.folder)
+            first = seen["writer"].last[0] if "writer" in seen else x; seen.clear()
         st = json.loads(stats.read_text())
         if st["nan_count"]: out.unlink(); raise RuntimeError("NaN in the picture")
         self.store(out, first, B)
-        self.put(stats=dict(peak_gb=round(max(st["peak_reserved_gb"], self.status.get("stats", {}).get("peak_gb", 0)), 2), nan=0, retries=self.status.get("stats", {}).get("retries", 0) + st["alloc_retries"]))
+        self.put(stats=dict(peak_gb=round(max(st["peak_reserved_gb"], self.status.get("stats", {}).get("peak_gb", 0)), 2), nan=0,
+                            retries=self.status.get("stats", {}).get("retries", 0) + st["alloc_retries"]))
         self.measured()
-
-    def HM(self):
-        import hybrid_motion
-        return hybrid_motion
 
     def store(self, f, a, b):
         got = self.U.packets(f)
@@ -283,7 +285,8 @@ class Full:
     def late_fixes(self):
         """fixes that were approved or taken back during a pause, when their part was finished already"""
         for a, b, f in self.parts():
-            has = self.fixed.get(f.name, []); P = [p for p in self.fixes if p.lo < b and p.hi > a]; undo = [p for p in P if p.undo and p.id in has]; new = [p for p in P if not p.undo and p.id not in has]
+            has = self.fixed.get(f.name, []); P = [p for p in self.fixes if p.lo < b and p.hi > a]
+            undo = [p for p in P if p.undo and p.id in has]; new = [p for p in P if not p.undo and p.id not in has]
             if not undo and not new: continue
             out_patches = lambda L: [p if p.undo else fixes.Patch(p.folder, p.version, True, p.id) for p in L]
             self.put(stage="fixing", now=True); out, again = fixes.unwind([p for p in P if p.id in has], undo); t = self.work / "fix.part.mp4"
@@ -298,7 +301,7 @@ class Full:
     def frame(self, i, plane, w, h, kept, done):
         if not kept: return
         t = time.time(); self.fresh += 1; self.clock.append(t)
-        if self.sender is None and self.spec.get("live"): self.sender = live.Sender(self.E.torch, self.spec["live"], self.spec.get("live_every", 1))
+        if self.sender is None and self.spec.get("live"): self.sender = live.Sender(self.E.torch, self.spec["live"])
         if self.sender: self.sender.frame(i, plane, w, h)
         if self.fresh < 240 and self.fresh % 16 == 1: p = plane[:h].to(self.E.torch.int32).float(); self.marks[i] = (p.mean(), p.std())
         if self.fresh == 240: threading.Thread(target=self.look, args=(dict(self.marks),), daemon=True).start()
@@ -308,7 +311,8 @@ class Full:
 
     def look(self, marks):
         try:
-            if not EN.pictures_ok([(k, m, s) for k, (m, s) in marks.items()], self.src, self.E.pts): self.bad = "The model gave a broken picture on this GPU, so it isn't supported yet."
+            if not EN.pictures_ok([(k, m, s) for k, (m, s) in marks.items()], self.src, self.E.pts):
+                self.bad = "The model gave a broken picture on this GPU, so it isn't supported yet."
         except Exception as e: print("picture check:", repr(e), flush=True)
 
     def measured(self):
@@ -329,14 +333,17 @@ class Full:
         self.posed = [threading.Event() for _ in self.groups]; ready = threading.Event(); todo = [s for s in self.segs if not self.job.ok_file(s).exists()]
         if not todo: return
         if a.no_pose: [e.set() for e in self.posed]
-        if not a.no_face_blend: self.H.scan_faces_ahead(a, self.info, self.scan, self.plan, self.segs, self.job, self.work, ready, lambda s: self.posed[self.group_of(s)].wait(), self.blend)
+        if not a.no_face_blend:
+            self.H.scan_faces_ahead(a, self.info, self.scan, self.plan, self.segs, self.job, self.work, ready,
+                                    lambda s: self.posed[self.group_of(s)].wait(), self.blend)
         def heads(k):
             for s in todo[k:k + 3]:
                 g = self.group_of(s)
                 if not self.posed[g].is_set(): self.pose(g)
-        heads(0); ready.set(); self.put(stage="starting", prep=.5, now=True); E.before = E.kernels(); E.skip = a.skip_frames; quiet = threading.Event(); threading.Thread(target=E.watch, args=(quiet,), daemon=True).start()
+        heads(0); ready.set(); self.put(stage="starting", prep=.5, now=True); E.before = E.kernels(); E.skip = a.skip_frames
+        quiet = threading.Event(); threading.Thread(target=E.watch, args=(quiet,), daemon=True).start()
         E.load(); total = torch.cuda.get_device_properties(0).total_memory / sizing.GB; E.pts = np.load(self.d / "index.npy", mmap_mode="r")
-        E.learned = self.spec.get("learned", ()); a.resident = self.spec.get("resident", E.resident(self.spec["size"], (self.info["width"], self.info["height"]), self.spec["memory_gb"]))
+        E.learned = self.spec.get("learned", ()); a.resident = E.resident(self.spec["size"], (self.info["width"], self.info["height"]), self.spec["memory_gb"])
         torch.cuda.set_per_process_memory_fraction(min(1.0, max(.05, self.spec["memory_gb"] / total)))
         for k, s in enumerate(todo):
             fails = 0
@@ -345,7 +352,9 @@ class Full:
                 try: self.stretch(s, x)
                 except (Stop, Problem): raise
                 except Exception as e:
-                    import traceback; traceback.print_exc(); sys.stderr.flush(); E.settle(); err = "memory" if isinstance(e, torch.OutOfMemoryError) else "disk" if getattr(e, "errno", 0) == 28 else f"{type(e).__name__}: {e}"; del e
+                    import traceback; traceback.print_exc(); sys.stderr.flush(); E.settle()
+                    err = "memory" if isinstance(e, torch.OutOfMemoryError) else "disk" if getattr(e, "errno", 0) == 28 else f"{type(e).__name__}: {e}"
+                    del e
                 if err:
                     E.clean(); self.checkpoint(); fails = 1 if self.covered(s) - x > 200 else fails + 1
                     if err == "disk": raise Problem("The disk is full. Make some room, then resume.")
@@ -358,16 +367,19 @@ class Full:
     def join(self):
         import av
         E = self.E; E.rt = None; self.late_fixes(); self.put(stage="joining", joined=0, done=self.B - self.A, now=True)
-        out = Path(self.spec["out"]); k = 2; P = self.parts(); assert P[0][0] == self.A and P[-1][1] == self.B and all(p[1] == q[0] for p, q in zip(P, P[1:])), P
+        out = Path(self.spec["out"]); k = 2; P = self.parts()
+        assert P[0][0] == self.A and P[-1][1] == self.B and all(p[1] == q[0] for p, q in zip(P, P[1:])), P
         while out.exists(): out = Path(self.spec["out"]).with_stem(f"{Path(self.spec['out']).stem} ({k})"); k += 1
 
         def on(n): self.put(joined=n); self.checkpoint()
         try: mode = self.H.join(self.a, self.info, self.scan, self.A, self.B - self.A, [f for _, _, f in P], out, on)
         except BaseException as e:
             for f in (out.with_name(out.stem + ".video.part.mp4"), out.with_name(out.stem + ".part.mp4")): f.unlink(missing_ok=True)
-            if isinstance(e, (SystemExit, OSError, av.error.FFmpegError)): raise Problem(f"The finished parts could not be joined: {e}. Nothing is lost; resume to try again.")
+            if isinstance(e, (SystemExit, OSError, av.error.FFmpegError)):
+                raise Problem(f"The finished parts could not be joined: {e}. Nothing is lost; resume to try again.")
             raise
-        self.put(state="done", stage="done", out=str(out), audio=mode, fixes=[p.id for p in self.fixes if not p.undo], preset=self.a.preset, finished=int(time.time()), now=True)
+        self.put(state="done", stage="done", out=str(out), audio=mode, fixes=[p.id for p in self.fixes if not p.undo], preset=self.a.preset,
+                 finished=int(time.time()), now=True)
         for f in [f for _, _, f in P] + list(self.work.glob("dense_*")):
             try: f.unlink(missing_ok=True)
             except OSError: pass                                           # the window is showing it: it deletes the rest (Render._sweep)
@@ -391,6 +403,7 @@ class Full:
 
 
 if __name__ == "__main__":
-    D = Path(sys.argv[2]); K = ctypes.WinDLL("kernel32", use_last_error=True); K.CreateMutexW.restype = ctypes.c_void_p; mutex = K.CreateMutexW(None, 1, lock_name(D))
+    D = Path(sys.argv[2]); K = ctypes.WinDLL("kernel32", use_last_error=True); K.CreateMutexW.restype = ctypes.c_void_p
+    mutex = K.CreateMutexW(None, 1, lock_name(D))
     if ctypes.get_last_error() != 183: Full(D).run()                       # 183: one is running already
     sys.stderr.flush(); os._exit(0)

@@ -3,12 +3,28 @@
 The render writes, the window reads, nobody waits: a window that is too slow misses frames. The window says if it wants pictures
 at all and how large (toggle off, minimised or hidden: no copies are made). Frames are scaled to that size on the GPU first.
 """
-import mmap, struct
+import hashlib, json, mmap, os, struct
+from pathlib import Path
 
 SLOTS, PIXELS = 22, 1_200_000                     # pictures in the ring, most pixels per picture
 HEAD, META = 64, 32                               # bytes: want, width, height, written | per slot: number, frame, width, height
 SLOT = META + PIXELS * 4
 SIZE = HEAD + SLOTS * SLOT                        # (only the part that is really written takes memory)
+
+
+def read_json(path, default=None):
+    try: return json.loads(Path(path).read_text(encoding="utf8"))
+    except (OSError, ValueError): return default
+
+
+def file_count(folder):
+    """files in a folder and all below it (the window and the engine have to count the kernels the same way)"""
+    return sum(len(f) for _, _, f in os.walk(folder))
+
+
+def lock_name(folder):
+    """held by the render of a project folder for as long as it works"""
+    return "Local\\upscaler_render_" + hashlib.sha1(str(Path(folder).resolve()).lower().encode()).hexdigest()[:16]
 
 
 class Ring:
@@ -38,7 +54,8 @@ class Ring:
         if n <= self.tail: return None
         if n - self.tail > SLOTS - 2: self.tail = n - SLOTS // 2
         at = HEAD + self.tail % SLOTS * SLOT; num, f, w, h = struct.unpack_from("<4q", self.m, at)
-        data = self.m[at + META:at + META + w * h * 4] if 0 < w * h <= PIXELS else None; ok = num == self.tail and struct.unpack_from("<q", self.m, at)[0] == num; self.tail += 1
+        data = self.m[at + META:at + META + w * h * 4] if 0 < w * h <= PIXELS else None
+        ok = num == self.tail and struct.unpack_from("<q", self.m, at)[0] == num; self.tail += 1
         return (f, w, h, data) if ok and data else None
 
     # ---- render
@@ -55,15 +72,15 @@ class Ring:
 class Sender:
     """in the render process. frame() costs one small GPU pass; the copy to normal memory is picked up by a thread"""
 
-    def __init__(self, torch, name, every=1):
+    def __init__(self, torch, name):
         import queue, threading
-        self.t, self.ring, self.every, self.n, self.sent = torch, Ring(name), max(1, every), 0, 0
+        self.t, self.ring = torch, Ring(name)
         self.free, self.q = queue.Queue(), queue.Queue(); self.bufs = 0; threading.Thread(target=self._run, daemon=True).start()
 
     def frame(self, f, plane, w0, h0):
         """plane: the finished (1.5 H, W) 10-bit BT.709 frame on its way to the encoder; only read"""
-        self.n += 1; s = self.ring.wanted()
-        if not s or self.n % self.every: return
+        s = self.ring.wanted()
+        if not s: return
         if self.free.empty():
             if self.bufs == 4: return                                      # the window's copies are behind: drop this one
             self.bufs += 1; self.free.put(self.t.empty(PIXELS * 4, dtype=self.t.uint8, pin_memory=True))
@@ -72,7 +89,7 @@ class Sender:
         y = (size(plane[:h0][None, None].float()) - 64) / 876; c = (size(plane[h0:].reshape(1, 2, h0 // 2, w0 // 2).float()) - 512) / 896
         rgb = t.stack([y[0] + 1.5748 * c[1], y[0] - 0.187324 * c[0] - 0.468124 * c[1], y[0] + 1.8556 * c[0], t.ones_like(y[0])], -1)
         x = (rgb.clamp(0, 1) * 255 + .5).to(t.uint8).reshape(-1); b[:x.numel()].copy_(x, non_blocking=True)
-        e = t.cuda.Event(); e.record(); self.q.put((b, e, f, w, h)); self.sent += 1
+        e = t.cuda.Event(); e.record(); self.q.put((b, e, f, w, h))
 
     def _run(self):
         import time

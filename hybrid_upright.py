@@ -85,10 +85,9 @@ def build(rt, FC, tilted, reader, A, B, cuts, wh, size, piece, ov, warm, say=pri
         hit[4] = [x0, y0, max(c[0] + c[2], d[0] + d[2]) - x0, max(c[1] + c[3], d[1] + d[3]) - y0]
         say(f"  upright: track [{t[0]}, {t[1]}] is the same face as [{hit[0]}, {hit[1]}]: merged")
     for t in kept:
-        f0, f1, z, _, crop, path = t[:6]; tilt = t[6] if len(t) > 6 else None
-        if tilt is None: continue
-        if z > max_px or (len(t) > 7 and t[7] >= zero_max):           # big faces and mild tilts render fine as they are
-            say(f"  upright: skip [{f0}, {f1}) ~{z} px" + (f", unturned pass found it in {t[7]:.0%}" if len(t) > 7 else "")); continue
+        f0, f1, z, _, crop, path, tilt, found = t
+        if z > max_px or found >= zero_max:           # big faces and mild tilts render fine as they are
+            say(f"  upright: skip [{f0}, {f1}) ~{z} px" + f", unturned pass found it in {found:.0%}"); continue
         c0 = max([c for c in cuts if c <= f0] + [A]); c1 = min([c for c in cuts if c > f1] + [B])    # never past a cut
         a0, a1 = max(c0, f0 - FADE), min(c1, f1 + 1 + FADE)
         if a1 - a0 < 8: continue

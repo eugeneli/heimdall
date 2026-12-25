@@ -11,7 +11,7 @@ from layers import QuantizedTensor
 MIN_BYTES = 1 << 18                      # smaller tensors stay on the card
 
 
-def _tensors(v, depth=0):
+def _tensors(v):
     if torch.is_tensor(v):
         q = getattr(v, "_qdata", None)
         if isinstance(v, QuantizedTensor) or q is not None:
@@ -19,14 +19,14 @@ def _tensors(v, depth=0):
         else:
             yield v
     elif isinstance(v, (list, tuple)):
-        for x in v: yield from _tensors(x, depth + 1)
+        for x in v: yield from _tensors(x)
 
 
-def storages(module, extra=()):
+def storages(module):
     """the large storages a module uses, each once (fused and converted weights included)"""
     out = {}
     for m in module.modules():
-        for t in list(_tensors([list(m._parameters.values()), getattr(m, "_fast_qkv", None), getattr(m, "_nvfp4", None), getattr(m, "_U", None)])) + list(extra):
+        for t in _tensors([list(m._parameters.values()), getattr(m, "_fast_qkv", None), getattr(m, "_nvfp4", None), getattr(m, "_U", None)]):
             if t is not None and t.is_cuda and t.untyped_storage().nbytes() >= MIN_BYTES:
                 u = t.untyped_storage(); out[u._cdata] = u
     return list(out.values())

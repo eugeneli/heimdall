@@ -39,11 +39,11 @@ class Runtime:
         import torch, numpy as np
         import torch.nn.functional as F
         from recavsr import loader
-        from recavsr.session import block_schedule, padded_size, scaled_size
+        from recavsr.session import block_schedule, padded_size
         import fast_recavsr_core as FC
         import fast_recavsr_post as FP
         self.torch, self.np, self.F, self.FC, self.FP = torch, np, F, FC, FP
-        self.block_schedule, self.padded_size, self.scaled_size = block_schedule, padded_size, scaled_size
+        self.block_schedule, self.padded_size = block_schedule, padded_size
         self.model = loader.load(str(MODELS / "transformer_int8_convrot.safetensors"),
                                  str(MODELS / "flashdecoder.safetensors"), str(MODELS / "prompt.safetensors"))
         self.device = self.model.device
@@ -69,16 +69,6 @@ class Runtime:
             self._lz[key] = (m / m.sum(1, keepdim=True)).float().to(self.device)
         return self._lz[key]
 
-    def resize(self, x, size):
-        """(n,c,h,w) fp32 -> (n,c,H,W) separable Lanczos-3 (two fp32 GEMMs, TF32 off)."""
-        h, w = x.shape[-2:]
-        if (h, w) == tuple(size):
-            return x
-        mh, mw = self.lanczos(h, size[0]), self.lanczos(w, size[1])
-        if size[1] * h <= size[0] * w:                  # cheaper order first
-            return mh @ (x @ mw.t())
-        return (mh @ x) @ mw.t()
-
 
 # ============================================================================================== source reader
 PTS = {}                    # video -> all its timestamps, sorted, if the caller has them: saves the packet scan
@@ -94,8 +84,7 @@ class Reader:
         self.av, self.src, self.start, self.count = av, str(src), start, count
         self.lr_wh = lr_wh
         self.q = queue.Queue(maxsize=300)
-        self.t0, self.t0_ready, self.err = None, threading.Event(), None
-        self.busy = 0.0
+        self.err = None
         self.th = threading.Thread(target=self._run, daemon=True)
         self.th.start()
 
@@ -121,7 +110,7 @@ class Reader:
                         break
                 pts.sort()
             if self.start >= len(pts):
-                raise RuntimeError(f"--src-start {self.start} is beyond the input ({len(pts)} packets)")
+                raise RuntimeError(f"--start {self.start} is beyond the input ({len(pts)} packets)")
             target = int(pts[self.start])
             # 30 frames early: after a seek to a non-IDR keyframe the decoder can drop that very frame (everything 1 late)
             vs.thread_type = "AUTO"
@@ -132,23 +121,16 @@ class Reader:
                     continue
                 if n == 0 and f.pts != target:
                     raise RuntimeError(f"decoder skipped frame {self.start} of {self.src}")
-                if self.t0 is None:
-                    self.t0 = float(f.pts * vs.time_base)
-                    self.t0_ready.set()
-                t = time.perf_counter()
-                x = self._convert(f)
-                self.busy += time.perf_counter() - t
-                self.q.put(x)
+                self.q.put(self._convert(f))
                 n += 1
                 if n >= self.count:
                     break
             c.close()
             if n != self.count:
-                raise RuntimeError(f"input ended after {n} frames, expected {self.count} (src-start {self.start})")
+                raise RuntimeError(f"input ended after {n} frames, expected {self.count} (start {self.start})")
         except Exception as e:
             self.err = e
         finally:
-            self.t0_ready.set()
             self.q.put(None)
 
     def get(self):
@@ -164,10 +146,9 @@ class Store:
     """Job-local frame index -> pinned LR frame (from the reader, on demand) + a GPU copy uploaded at most once.
     src_hr(a, b) = the source anchor S: GPU Lanczos-3 of the LR frames straight to the output size. Both are evicted from behind."""
 
-    def __init__(self, reader, rt, out_size, banded=False):
+    def __init__(self, reader, rt, out_size):
         self.r, self.rt, self.lr, self.g, self.s, self.n = reader, rt, {}, {}, {}, 0
         self.out_size = tuple(out_size)
-        self.banded = banded
         self.done = False
 
     def pull_to(self, k):
@@ -180,9 +161,6 @@ class Store:
             self.n += 1
         if self.n < k:
             raise RuntimeError(f"reader delivered {self.n} frames, {k} needed")
-
-    def lr_range(self, a, b):          # (n,H,W,3) uint8 on the GPU
-        return self.gpu(a, b)
 
     def _g(self, i):
         if i not in self.g:
@@ -201,11 +179,8 @@ class Store:
         miss = [i for i in range(a, b) if i not in self.s]
         if miss:
             x = self.gpu(miss[0], miss[-1] + 1)
-            if self.banded:
-                rt, (H, W) = self.rt, self.out_size
-                y = rt.FP.lanczos_u8(x, rt.lanczos(x.shape[1], H), rt.lanczos(x.shape[2], W))
-            else:
-                y = self.rt.resize(x.permute(0, 3, 1, 2).float(), self.out_size).round_().clamp_(0, 255).to(self.rt.torch.uint8)
+            rt, (H, W) = self.rt, self.out_size
+            y = rt.FP.lanczos_u8(x, rt.lanczos(x.shape[1], H), rt.lanczos(x.shape[2], W))
             for k, i in enumerate(range(miss[0], miss[-1] + 1)):
                 self.s[i] = y[k]
             if (miss[0], miss[-1] + 1) == (a, b):
@@ -214,7 +189,6 @@ class Store:
 
     def s_frame(self, i):              # (3,H,W) uint8 S of one frame (no stacking copy when cached)
         return self.s[i] if i in self.s else self.src_hr_u8(i, i + 1)[0]
-
 
     def drop_s(self, below):
         for i in [i for i in self.s if i < below]:
@@ -241,20 +215,18 @@ class Writer:
     """BT.709 limited-range I420 planes ((1.5H, W) uint16, written in place on the GPU: slot() / commit()) -> pinned buffers
     (async copy + event) -> converter thread (VideoFrame) -> encoder thread (bframes=0, tagged bt709/tv)."""
 
-    def __init__(self, rt, path, w, h, fps, preset, crf, pix_fmt, nbuf=6, per=8, batch=4):
+    def __init__(self, rt, path, w, h, fps, preset, crf, nbuf=6, per=8, batch=4):
         import av
         from av.video.reformatter import ColorRange, Colorspace
         assert w % 2 == 0 and h % 2 == 0, "4:2:0 needs even output dimensions"
-        self.rt, self.av, self.fps, self.pix_fmt = rt, av, fps, pix_fmt
+        self.rt, self.av, self.fps = rt, av, fps
         self.CR, self.CS = ColorRange, Colorspace
         torch = rt.torch
-        self.hi = pix_fmt != "yuv420p"
-        self.dtype = torch.uint16 if self.hi else torch.uint8
         self.w, self.h = w, h
         self.bshape = (h * 3 // 2, w)
         self.pool = queue.Queue()
         for _ in range(nbuf):
-            self.pool.put(torch.empty((per, *self.bshape), dtype=self.dtype, pin_memory=True))
+            self.pool.put(torch.empty((per, *self.bshape), dtype=torch.uint16, pin_memory=True))
         self.per, self.batch = per, batch
         self.q_in, self.q_enc = queue.Queue(), queue.Queue(maxsize=24)
         self.n, self.err = 0, None
@@ -265,28 +237,25 @@ class Writer:
         self.t_conv = threading.Thread(target=self._conv, daemon=True)
         self.t_enc = threading.Thread(target=self._enc, daemon=True)
         self.t_conv.start(); self.t_enc.start()
-        self.last_put = None
         self.stage, self.sn = None, 0           # GPU I420 slots written in place by the fused realism kernel
         self.hook = None                        # hook(k, plane): edits frame k's (1.5H, W) I420 plane in place before upload
 
     def open(self, path):
         """the output file and its encoder: self.c, self.s"""
-        w, h, fps, preset, crf, pix_fmt = self.w, self.h, self.fps, self.preset, self.crf, self.pix_fmt
+        w, h, fps, preset, crf = self.w, self.h, self.fps, self.preset, self.crf
         self.c = self.av.open(str(path), "w")
-        codec = os.environ.get("RENDER_CODEC", "x264")          # x264 | av1 (hybrid_recavsr --codec) | x264-lossless (tests)
+        codec = os.environ.get("RENDER_CODEC", "x264")          # x264 | av1 (hybrid_recavsr --codec)
         s = self.c.add_stream("libsvtav1" if codec == "av1" else "libx264", rate=fps)
-        s.width, s.height, s.pix_fmt = w, h, pix_fmt
-        # PyAV opens the stream with thread_type SLICE, which makes libx264 cut each frame into 15 slices on 15 threads
-        # frames into 15 slices on 15 threads: frame threading (x264's own default) is ~30% less encode time
+        s.width, s.height, s.pix_fmt = w, h, "yuv420p10le"
+        # PyAV opens the stream with thread_type SLICE, which makes libx264 cut each frame into 15 slices on 15 threads:
+        # frame threading (x264's own default) is ~30% less encode time
         s.options = {"crf": str(crf), "preset": preset,
                      "x264-params": "bframes=0:colorprim=bt709:transfer=bt709:colormatrix=bt709:sliced-threads=0"}
         cc = s.codec_context
         cc.thread_type = "FRAME"
-        if codec == "x264-lossless":
-            s.options = {**{k: v for k, v in s.options.items() if k != "crf"}, "qp": "0", "preset": "ultrafast"}
-        elif codec == "av1":
-            s.options = {"preset": os.environ.get("SVT_PRESET", "5"), "crf": os.environ.get("SVT_CRF", "16"),
-                         "svtav1-params": os.environ.get("SVT_PARAMS", "tune=0:enable-variance-boost=1:variance-boost-strength=2:variance-octile=5:enable-qm=1:qm-min=0:qm-max=8:sharpness=1:film-grain=0:keyint=240")}
+        if codec == "av1":
+            s.options = {"preset": "5", "crf": os.environ.get("SVT_CRF", "16"),
+                         "svtav1-params": "tune=0:enable-variance-boost=1:variance-boost-strength=2:variance-octile=5:enable-qm=1:qm-min=0:qm-max=8:sharpness=1:film-grain=0:keyint=240"}
             cc.thread_type = "AUTO"
         cc.colorspace, cc.color_primaries, cc.color_trc, cc.color_range = 1, 1, 1, 1
         self.s = s
@@ -294,7 +263,7 @@ class Writer:
     def slot(self):
         """(1.5H, W) GPU plane slot for the next frame; commit() after writing it."""
         if self.stage is None:
-            self.stage, self.sn = self.rt.torch.empty((self.batch, *self.bshape), dtype=self.dtype, device=self.rt.device), 0
+            self.stage, self.sn = self.rt.torch.empty((self.batch, *self.bshape), dtype=self.rt.torch.uint16, device=self.rt.device), 0
         return self.stage[self.sn]
 
     def commit(self):
@@ -310,12 +279,12 @@ class Writer:
         self.stage, self.sn = None, 0
 
     def _frame(self, a):
-        fr = self.av.VideoFrame.from_ndarray(a, format=self.pix_fmt)
+        fr = self.av.VideoFrame.from_ndarray(a, format="yuv420p10le")
         fr.color_range, fr.colorspace = self.CR.MPEG, self.CS.ITU709
         return fr
 
     def _conv(self):
-        n = 0
+        n, item = 0, None
         try:
             while (item := self.q_in.get()) is not None:
                 buf, k, ev = item
@@ -333,8 +302,8 @@ class Writer:
                     self.q_enc.put(fr)
         except Exception as e:
             self.err = e
-            while self.q_in.get() is not None:      # drain so producers never deadlock
-                pass
+            while item is not None:                 # give every buffer back: _upload waits for one, then sees the error
+                self.pool.put(item[0]); item = self.q_in.get()
         finally:
             self.q_enc.put(None)
 
@@ -356,17 +325,16 @@ class Writer:
             while fr is not None and self.q_enc.get() is not None:      # (None has come already: nothing follows it)
                 pass
 
-
     def _upload(self, v):
         k = v.shape[0]
         t = time.perf_counter()
         buf = self.pool.get()
+        if self.err: raise self.err
         self.stall += time.perf_counter() - t
         buf[:k].copy_(v, non_blocking=True)
         ev = self.rt.torch.cuda.Event(); ev.record()
         self.q_in.put((buf, k, ev))
         self.n += k
-        self.last_put = time.perf_counter()
 
     def close(self):
         self._flush_stage()
@@ -409,7 +377,8 @@ class _GraphFn:
             global _SL_POOL
             if _SL_POOL is None:
                 _SL_POOL = t.cuda.graph_pool_handle()   # one pool for every shot's graphs: no growth per shot
-                global _SL_KEEP                         # a tiny graph that never dies: once all graphs of a shot are freed, PyTorch refuses to capture into the pool again
+                # a tiny graph that never dies: once all graphs of a shot are freed, PyTorch refuses to capture into the pool again
+                global _SL_KEEP
                 _SL_KEEP = (t.cuda.CUDAGraph(), t.zeros(1, device=xs[0].device))
                 with t.cuda.graph(_SL_KEEP[0], pool=_SL_POOL, capture_error_mode="thread_local"):
                     _SL_KEEP = _SL_KEEP + (_SL_KEEP[1] + 1,)
@@ -432,7 +401,7 @@ class StaticLock:
 
     def __init__(self, rt, put, lr, n, med):
         self.F, self.torch = rt.F, rt.torch
-        torch, F = self.torch, self.F
+        torch = self.torch
         self.FP = rt.FP
         self.put, self.lr, self.N = put, lr, n
         self.dev = rt.device
@@ -472,14 +441,8 @@ class StaticLock:
         assert i >= self.yn - SL_W
         return self.yring[i % SL_W][None], self.ring[i % SL_W][None]
 
-    def _dil(self, m, r):
-        return self.FP.sl_dilate(m, r)
-
-    def _box01(self, x, k):                # box mean of a 0/1 mask
-        return self.FP.sl_box01(x, k)
-
     def _erode(self, m, r):                # max_pool's -inf pad on -m == m padded with 1 == 1 - dil(1 - m) zero-padded
-        return 1 - self._dil(1 - m, r)
+        return 1 - self.FP.sl_dilate(1 - m, r)
 
     def _any_moving(self, s, e):           # any of masks s+1 .. e-1
         if self.cnt is None or s + 1 >= self.ce or s + 1 < self.cs:
@@ -491,7 +454,7 @@ class StaticLock:
         return self.cnt > 0
 
     def _lp5(self, x):
-        torch, F = self.torch, self.F
+        F = self.F
         c = x.shape[1]
         k = self.k5
         x = F.conv2d(F.pad(x, (2, 2, 0, 0), mode="replicate"), k.view(1, 1, 1, 5).expand(c, 1, 1, 5), groups=c)
@@ -501,7 +464,7 @@ class StaticLock:
         lo, hi = self.thr
         x = _sl_pool(y1 - y0, 4, self.F).abs()
         weak = (x > lo).float()
-        m = (self._box01((x > hi).float(), 5) > 0.2).float() * weak
+        m = (self.FP.sl_box01((x > hi).float(), 5) > 0.2).float() * weak
         for _ in range(8):
             m = self.FP.sl_dilate(m, 1, weak)
         return m > 0
@@ -511,11 +474,11 @@ class StaticLock:
         mv = mvb[None].reshape(1, 1, *Ys.shape[-2:]).float()
         lo4, hi4 = torch.aminmax(L4s, dim=0, keepdim=True)
         drift = (torch.maximum(hi4 - b, b - lo4) > self.thr[1] * 1.5).float()
-        mv = torch.maximum(mv, (self._box01(drift, 5) > 0.2).float())
-        static = 1 - self._dil(mv, 6)
-        static = self._dil(self._erode(static, 4), 4)
+        mv = torch.maximum(mv, (self.FP.sl_box01(drift, 5) > 0.2).float())
+        static = 1 - self.FP.sl_dilate(mv, 6)
+        static = self.FP.sl_dilate(self._erode(static, 4), 4)
         core = self._erode(static, 4)
-        soft = self._box01(core, 9) * static
+        soft = self.FP.sl_box01(core, 9) * static
         r = yt - Ys.mean(0, keepdim=True)
         return soft, r - self._lp5(r)
 
@@ -525,7 +488,7 @@ class StaticLock:
         return self.M[i]
 
     def _filter(self, t):
-        torch, F = self.torch, self.F
+        torch = self.torch
         s, e = self.win[t]
         o = self.buf[t]
         self.buf_hw = o.shape[0] * o.shape[1]
@@ -566,15 +529,13 @@ class StaticLock:
 class Post:
     """Ordered post chain; frames arrive from the decoder (float [-1,1]) in output order across shots."""
 
-    def __init__(self, rt, args, store, shot_list, a, writer, size, batch=4):
-        self.batch = batch
-        self.rt, self.args, self.store, self.writer, self.size = rt, args, store, writer, size
+    def __init__(self, rt, args, store, shot_list, a, writer):
+        self.rt, self.args, self.store, self.writer = rt, args, store, writer
         self.torch, self.F = rt.torch, rt.F
         self.shots, self.a = shot_list, a
         self.k = 0                           # current shot index
         self.i = 0                           # job-local index of the next frame entering the chain
         self.o = 0                           # next frame leaving the chain (job-local)
-        self.sl = None
         self.nan = self.torch.zeros((), dtype=self.torch.int64, device=rt.device)
         self.clip = self.torch.zeros((), dtype=self.torch.int64, device=rt.device)
         self.tot = 0
@@ -593,18 +554,17 @@ class Post:
         self.new_shot()
 
     def new_shot(self):
-        if self.k < len(self.shots):        # --mc-lock: on for every shot, or (auto) for shots with camera drift
-            self.mc_on = self.mc_mode == "on" or (self.mc_mode == "auto" and self.shots[self.k][0] in self.mc_shots)
-            if self.mc_on: self.mc_frames += self.shots[self.k][1] - self.shots[self.k][0]
-        if self.k < len(self.shots):
-            s0, s1 = self.shots[self.k]
-            lo = s0 - self.a
-            hi = lo + min(s1 - s0, 256)
-            self.store.pull_to(hi)
-            self.sl = StaticLock(self.rt, self._after_u8, ShotLR(self.store, lo), s1 - s0,
-                                 sl_median(self.rt, self.store, lo, hi))
-            self.sl_shots += 1
-            self.sl_meds.append(round(self.sl.med, 4))
+        s0, s1 = self.shots[self.k]
+        # --mc-lock: on for every shot, or (auto) for shots with camera drift
+        self.mc_on = self.mc_mode == "on" or (self.mc_mode == "auto" and s0 in self.mc_shots)
+        if self.mc_on: self.mc_frames += s1 - s0
+        lo = s0 - self.a
+        hi = lo + min(s1 - s0, 256)
+        self.store.pull_to(hi)
+        self.sl = StaticLock(self.rt, self._after_u8, ShotLR(self.store, lo), s1 - s0,
+                             sl_median(self.rt, self.store, lo, hi))
+        self.sl_shots += 1
+        self.sl_meds.append(round(self.sl.med, 4))
 
     # ---- entry: decoder output (n,3,H,W) float [-1,1] at the final size
     def push(self, r):
@@ -640,7 +600,8 @@ class Post:
                 self.mc.push((lr.float() @ self.rt.lw)[0], (O.float() @ self.mc_w).mul_(876).add_(64), (O, self.o))
             else:
                 noise = torch.randn((H, W), device=f.device, generator=self.gen.manual_seed(GRAIN_SEED + self.a + self.o))
-                self.FP.realism_yuv(f, self.store.s_frame(self.o), self.store._g(self.o), noise, self.writer.slot(), self.clip, HALO, self.args.chroma_anchor, GRAIN_SIGMA, KR, KB, self.writer.hi)
+                self.FP.realism_yuv(f, self.store.s_frame(self.o), self.store._g(self.o), noise, self.writer.slot(), self.clip, HALO,
+                                    self.args.chroma_anchor, GRAIN_SIGMA, KR, KB)
                 self.writer.commit()
             self.tot += 3 * H * W
             self.o += 1
@@ -650,7 +611,7 @@ class Post:
         O, j = pay; torch = self.torch
         d = (y16.float() - (O.float() @ self.mc_w).mul_(876).add_(64)).div_(876)
         noise = torch.randn(O.shape[:2], device=O.device, generator=self.gen.manual_seed(GRAIN_SEED + self.a + j))
-        self.FP.grain_yuv(O, d.contiguous(), noise, self.writer.slot(), GRAIN_SIGMA, KR, KB, self.writer.hi)
+        self.FP.grain_yuv(O, d.contiguous(), noise, self.writer.slot(), GRAIN_SIGMA, KR, KB)
         self.writer.commit()
 
 
@@ -659,9 +620,7 @@ class Post:
         self.store.drop_s(self.o)
 
     def _end_shot(self):
-        if self.sl is not None:
-            self.sl_cover += self.sl.close() / max(1, self.sl.N)
-            self.sl = None
+        self.sl_cover += self.sl.close() / self.sl.N
         if self.mc is not None:
             self.mc.end()                   # MC neighbours never cross a cut
         self.k += 1

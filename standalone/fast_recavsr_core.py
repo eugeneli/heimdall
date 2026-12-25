@@ -1,7 +1,7 @@
 """fast_recavsr_core: optimized ReCaVSR streaming engine for Blackwell sm_120 (RTX 5070).
 
-Same model, same int8 ConvRot weights, same streaming semantics as recavsr/session.py's VideoStream/DecoderStream
-(kernels="fast"); only the execution changes:
+Same model, same int8 ConvRot weights, same streaming semantics as the released code; only the
+execution changes:
 
   1. LQ prep on the GPU: uint8 frames are uploaded and bilinear-resized on
      the GPU. 2x bilinear weights are 0.25/0.75, so the result is bit-identical to the CPU path.
@@ -23,7 +23,6 @@ modulation and cross-attention K/V computed once per video (recavsr.dit.Conditio
 """
 import dataclasses
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 import triton
@@ -31,6 +30,7 @@ import triton.language as tl
 
 import offload
 import layers as L
+import recavsr.flashdecoder as FD
 from layers import QuantizedTensor
 from recavsr.cache import KVCache, ROPE_WINDOW, RollingRoPE
 from recavsr.dit import BODY_LATENTS, PATCH, PREFIX_LATENTS, ROUTER, Conditioning
@@ -52,15 +52,10 @@ _ANCHOR_MAP = {"recent_2_anchor": "recent_2", "recent_4_anchor": "recent_4", "an
 
 # ===================================================================================== 1. LQ prep on the GPU
 def prepare_block_gpu(frames, valid, block, size, device):
-    """Same as recavsr.session.prepare_block (torch bilinear path), computed on the GPU from uint8 frames: a CUDA
-    tensor (already resident, no upload) or a numpy array (pageable upload). Stays 8-bit (1/4 of the memory, the values are
+    """The LQ input of one block, [1, 3, block, H, W] at the padded output size, from uint8 frames on the GPU. Stays 8-bit (1/4 of the memory, the values are
     whole numbers anyway); the engine turns what it needs into [-1, 1] (as_float)."""
-    if isinstance(frames, torch.Tensor) and frames.is_cuda:
-        x = frames[:valid]
-    else:
-        x = torch.from_numpy(np.ascontiguousarray(frames[:valid])).to(device, non_blocking=True)
     x = torch.cat([F.interpolate(y.permute(0, 3, 1, 2).float(), size=size, mode="bilinear", align_corners=False).round_().to(torch.uint8)
-                   for y in x.split(4)])
+                   for y in frames[:valid].split(4)])
     x = x.permute(1, 0, 2, 3).unsqueeze(0)
     if valid < block:
         x = torch.cat((x, x[:, :, -1:].expand(-1, -1, block - valid, -1, -1)), 2)
@@ -410,14 +405,8 @@ class FastLQProj:
         self.n2 = lq_proj.norm2.weight.detach().float().reshape(-1).contiguous()
         self.e1, self.e2 = lq_proj.norm1.eps, lq_proj.norm2.eps
 
-    chunk = 0               # frames per pass, 0 = all at once (causal along time: same tokens, smaller maps)
-
     def __call__(self, video):
-        n = self.chunk or video.shape[2]
-        out = [y for i in range(0, video.shape[2], n) if (y := self._pass(as_float(video[:, :, i:i + n]))) is not None]
-        return out[0] if len(out) == 1 else torch.cat(out, 1)
-
-    def _pass(self, video):
+        video = as_float(video)
         _, c, t, h, w = video.shape
         # the reference feeds the block in bf16: round through bf16 (exact in fp16 afterwards) for parity
         x = video[0].to(torch.bfloat16).view(c, t, h // 16, 16, w // 16, 16).permute(1, 2, 4, 0, 3, 5)
@@ -548,70 +537,14 @@ def _row_block(span):
 
 # ===================================================================================== 5b. decoder refinement attention
 @triton.jit
-def _dec_local_acc16_kernel(Q, K, V, OUT, HEIGHT: tl.constexpr, WIDTH: tl.constexpr, HQ: tl.constexpr, HK: tl.constexpr,
-                            D: tl.constexpr, WH: tl.constexpr, WW: tl.constexpr, COLS: tl.constexpr, QF: tl.constexpr,
-                            NF: tl.constexpr, Q_OFFSET: tl.constexpr, TW: tl.constexpr, R: tl.constexpr,
-                            BH: tl.constexpr, BW: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr,
-                            ACC16: tl.constexpr = True):
-    """recavsr.flashdecoder._local_forward (block-causal groups, windowed GQA) with the PV product accumulated in fp16
-    per 64-key tile and promoted to fp32 (2x MMA rate on GeForce Blackwell); QK^T keeps fp32 accumulation.
-    ACC16=False keeps fp32 PV accumulation (used for the backbone's R=1 call, which replaces ck.window_attention)."""
-    n: tl.constexpr = HEIGHT * WIDTH
-    tile_y, tile_x, bh = tl.program_id(0), tl.program_id(1), tl.program_id(2)
-    qt = tile_y // tl.cdiv(HEIGHT, BH)
-    tile_y = tile_y % tl.cdiv(HEIGHT, BH)
-    batch, head = bh // HQ, bh % HQ
-    kv_head = head // (HQ // HK)
-    row = tl.arange(0, BM)
-    qy, qx = tile_y * BH + row // BW, tile_x * BW + row % BW
-    qi = qt * n + qy * WIDTH + qx
-    valid_q = (qy < HEIGHT) & (qx < WIDTH)
-    d = tl.arange(0, D)
-    q = tl.load(Q + ((batch * HQ + head) * QF * n + qi[:, None]) * D + d[None, :], valid_q[:, None], 0)
-    acc = tl.full((BM, D), 0, tl.float32)
-    maximum = tl.full((BM,), -float("inf"), tl.float32)
-    denominator = tl.full((BM,), 0, tl.float32)
-    scale: tl.constexpr = D**-0.5 * 1.4426950408889634
-    rows: tl.constexpr = min(WH + BH - 1, HEIGHT)
-    for source in tl.static_range(TW * R):
-        plane = ((qt + Q_OFFSET) // R - TW + 1) * R + source
-        valid_plane = (plane >= 0) & (plane < NF)
-        if valid_plane:
-            top, left = tl.maximum(tile_y * BH - WH // 2, 0), tl.maximum(tile_x * BW - WW // 2, 0)
-            for offset in range(tl.cdiv(rows * COLS, BN)):
-                p = offset * BN + tl.arange(0, BN)
-                ky, kx = top + p // COLS, left + p % COLS
-                valid_k = (p < rows * COLS) & (ky >= 0) & (ky < HEIGHT) & (kx >= 0) & (kx < WIDTH) & valid_plane
-                ki = plane * n + ky * WIDTH + kx
-                k = tl.load(K + ((batch * HK + kv_head) * NF * n + ki[None, :]) * D + d[:, None], valid_k[None, :], 0)
-                scores = tl.dot(q, k).to(tl.float32) * scale
-                allowed = (valid_k[None, :]
-                           & (ky[None, :] >= qy[:, None] - WH // 2) & (ky[None, :] < qy[:, None] + WH // 2)
-                           & (kx[None, :] >= qx[:, None] - WW // 2) & (kx[None, :] < qx[:, None] + WW // 2))
-                scores = tl.where(allowed, scores, -float("inf"))
-                new_max = tl.maximum(maximum, tl.max(scores, 1))
-                safe_max = tl.where(new_max == -float("inf"), 0.0, new_max)
-                probabilities = tl.exp2(scores - safe_max[:, None])
-                correction = tl.exp2(maximum - safe_max)
-                v = tl.load(V + ((batch * HK + kv_head) * NF * n + ki[:, None]) * D + d[None, :], valid_k[:, None], 0)
-                if ACC16:
-                    pv = tl.dot(probabilities.to(tl.float16), v, out_dtype=tl.float16).to(tl.float32)
-                else:
-                    pv = tl.dot(probabilities.to(tl.float16), v)
-                acc = acc * correction[:, None] + pv
-                denominator = denominator * correction + tl.sum(probabilities, 1)
-                maximum = new_max
-    tl.store(OUT + ((batch * HQ + head) * QF * n + qi[:, None]) * D + d[None, :], acc / denominator[:, None], valid_q[:, None])
-
-
-@triton.jit
 def _dec_hg_kernel(Q, K, V, OUT, HEIGHT: tl.constexpr, WIDTH: tl.constexpr, HQ: tl.constexpr, HK: tl.constexpr,
                    D: tl.constexpr, WH: tl.constexpr, WW: tl.constexpr, QF: tl.constexpr, NF: tl.constexpr,
                    Q_OFFSET: tl.constexpr, TW: tl.constexpr, R: tl.constexpr, GH: tl.constexpr, BT: tl.constexpr,
                    BH: tl.constexpr, BW: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, ACC16: tl.constexpr):
-    """_dec_local_acc16_kernel with GH query heads (those of one KV head) x BT query frames (they share
+    """ReCaVSR's _local_forward (block-causal groups, windowed grouped-query attention) with GH query heads (those of one KV head) x BT query frames (they share
     (qt + Q_OFFSET) // R, so the same key planes) x BH x BW positions per tile, so all of them use each loaded key tile;
-    the key halo is cut to the window's exact extent and clamped at the frame border."""
+    the key halo is cut to the window's exact extent and clamped at the frame border. ACC16: the PV product is accumulated
+    in fp16 per 64-key tile and promoted to fp32 (2x the speed on RTX 50 cards); QK^T keeps fp32."""
     n: tl.constexpr = HEIGHT * WIDTH
     S: tl.constexpr = BH * BW
     pid0, tile_x, bk = tl.program_id(0), tl.program_id(1), tl.program_id(2)
@@ -667,42 +600,23 @@ def _dec_hg_kernel(Q, K, V, OUT, HEIGHT: tl.constexpr, WIDTH: tl.constexpr, HQ: 
     tl.store(OUT + qptr, acc / denominator[:, None], valid_q[:, None])
 
 
-
-
-def _make_dec_local_attention(original):
-    def local_attention(query, key, value, height, width, window, group_size, temporal_window, kernels="exact"):
-        # group_size == 1 is the backbone: the reference "fast" path is ck.window_attention(clamp=False), i.e. the same
-        # cut-off [q - w/2, q + w/2) window as _local_forward (max |diff| 1.95e-3 = the exact kernel's own distance)
-        backbone = group_size == 1 and kernels == "fast"
-        if not (query.is_cuda and query.dtype == torch.float16 and query.shape[-1] == 64 and (group_size > 1 or backbone)):
-            return original(query, key, value, height, width, window, group_size, temporal_window, kernels)
-        n = height * width
-        qf, nf = query.shape[2] // n, key.shape[2] // n
-        wh, ww = window
-        q, k, v = query.contiguous(), key.contiguous(), value.contiguous()
-        out = torch.empty_like(q)
-        t, (bh, bw) = (4, (2, 2)) if group_size > 1 else (1, (2, 4))
-        gh = q.shape[1] // k.shape[1]
-        if not ((nf - qf) % group_size or qf % t or group_size % t or q.shape[1] % k.shape[1]):
-            grid = (qf // t * triton.cdiv(height, bh), triton.cdiv(width, bw), k.shape[0] * k.shape[1])
-            _dec_hg_kernel[grid](q, k, v, out, height, width, q.shape[1], k.shape[1], q.shape[-1], wh, ww, qf, nf,
-                                 nf - qf, temporal_window, group_size, gh, t, bh, bw, gh * t * bh * bw, 64, group_size > 1,
-                                 num_warps=4, num_stages=2)
-            return out
-        bh, bw = 4, 8
-        grid = (qf * triton.cdiv(height, bh), triton.cdiv(width, bw), q.shape[0] * q.shape[1])
-        _dec_local_acc16_kernel[grid](q, k, v, out, height, width, q.shape[1], k.shape[1], q.shape[-1], wh, ww,
-                                      min(triton.next_power_of_2(ww + bw - 1), triton.next_power_of_2(width)),
-                                      qf, nf, nf - qf, temporal_window, group_size, bh, bw, bh * bw, 64, group_size > 1,
-                                      num_warps=4, num_stages=2)
-        return out
-    local_attention._fast = True
-    return local_attention
+def _dec_attention(query, key, value, height, width, window, group_size, temporal_window):
+    """fp16 [1, heads, tokens, 64] in; the queries are the last `group_size` planes of the keys. group_size 1 is the
+    backbone, 4 the refinement"""
+    n = height * width
+    qf, nf = query.shape[2] // n, key.shape[2] // n
+    q, k, v = query.contiguous(), key.contiguous(), value.contiguous()
+    out = torch.empty_like(q)
+    t, (bh, bw) = (4, (2, 2)) if group_size > 1 else (1, (2, 4))
+    gh = q.shape[1] // k.shape[1]
+    grid = (qf // t * triton.cdiv(height, bh), triton.cdiv(width, bw), k.shape[0] * k.shape[1])
+    _dec_hg_kernel[grid](q, k, v, out, height, width, q.shape[1], k.shape[1], q.shape[-1], *window, qf, nf,
+                         nf - qf, temporal_window, group_size, gh, t, bh, bw, gh * t * bh * bw, 64, group_size > 1,
+                         num_warps=4, num_stages=2)
+    return out
 
 
 # ===================================================================================== decoder block glue
-
-
 @triton.jit
 def _rms_cast_kernel(X, Wn, Y, C: tl.constexpr, EPS: tl.constexpr):
     """Y (fp16) = rms_norm(X.float(), C, Wn fp32, eps): attention_norm(x.float()).to(fp16) in one pass"""
@@ -745,50 +659,32 @@ def _rms_cast(x, norm):
     return y
 
 
-def _dec_block_forward(original):
-    def forward(self, x, cache, query_rope, key_rope, spec, dtype, kernels):
-        a = self.attention
-        if not (kernels == "fast" and x.dtype == torch.float16 and dtype == torch.float16 and x.shape[0] == 1
-                and self.attention_norm.weight.dtype == torch.float32 and getattr(a, "_qkv", None) is not None):
-            return original(self, x, cache, query_rope, key_rope, spec, dtype, kernels)
-        b, n, dim = x.shape
-        x = x.contiguous()
-        qkv = F.linear(_rms_cast(x, self.attention_norm), *a._qkv)                 # [1, n, dim + 2 * G * D]
-        G, D = a.groups, a.head_dim
-        query = qkv[..., :dim].view(b, n, a.heads, D).transpose(1, 2)
-        key = torch.empty((b, G, n, D), device=x.device, dtype=torch.float32)
-        value = torch.empty_like(key, dtype=torch.float16)   # used only as fp16
-        _kv_norm_kernel[(n, G, 2)](qkv, qkv.stride(1), a.key_norm.weight, a.value_norm.weight, key, value, n, dim, G, D,
-                                   a.key_norm.eps, num_warps=1)
-        if cache is not None:
-            key = torch.cat((cache[0], key), dim=2)
-            value = torch.cat((cache[1], value), dim=2)
-        query = L.ck.apply_rope1(query.transpose(1, 2), query_rope[2]).transpose(1, 2)
-        rotated = FD_rotate_pairs(key, *key_rope[:2]).to(query.dtype)
-        import recavsr.flashdecoder as FD
-        out = FD.local_attention(query, rotated, value.to(query.dtype), **spec, kernels=kernels)
-        x = x + a.output(out.transpose(1, 2).reshape(b, n, -1))
-        f = self.feed_forward
-        h = _rms_cast(x, self.feed_forward_norm)
-        g, u = f.gate(h), f.up(h)
-        _silu_mul_kernel[(triton.cdiv(g.numel(), 2048),)](g, u, g.numel(), 2048, num_warps=4)
-        return x + f.down(g), (key, value)
-    forward._fast = True
-    return forward
+def _dec_block_forward(self, x, cache, query_rope, key_rope, spec):
+    a = self.attention
+    b, n, dim = x.shape
+    x = x.contiguous()
+    qkv = F.linear(_rms_cast(x, self.attention_norm), *a._qkv)                 # [1, n, dim + 2 * G * D]
+    G, D = a.groups, a.head_dim
+    query = qkv[..., :dim].view(b, n, a.heads, D).transpose(1, 2)
+    key = torch.empty((b, G, n, D), device=x.device, dtype=torch.float32)
+    value = torch.empty_like(key, dtype=torch.float16)   # used only as fp16
+    _kv_norm_kernel[(n, G, 2)](qkv, qkv.stride(1), a.key_norm.weight, a.value_norm.weight, key, value, n, dim, G, D,
+                               a.key_norm.eps, num_warps=1)
+    if cache is not None:
+        key = torch.cat((cache[0], key), dim=2)
+        value = torch.cat((cache[1], value), dim=2)
+    query = ck.apply_rope1(query.transpose(1, 2), query_rope[2]).transpose(1, 2)
+    rotated = FD.rotate_pairs(key, *key_rope[:2]).to(query.dtype)
+    out = _dec_attention(query, rotated, value, **spec)
+    x = x + a.output(out.transpose(1, 2).reshape(b, n, -1))
+    f = self.feed_forward
+    h = _rms_cast(x, self.feed_forward_norm)
+    g, u = f.gate(h), f.up(h)
+    _silu_mul_kernel[(triton.cdiv(g.numel(), 2048),)](g, u, g.numel(), 2048, num_warps=4)
+    return x + f.down(g), (key, value)
 
 
-def _prepare_dec_glue(dec):
-    import recavsr.flashdecoder as FD
-    global FD_rotate_pairs
-    FD_rotate_pairs = FD.rotate_pairs
-    for mod in dec.modules():
-        if isinstance(mod, FD.GroupedQueryAttention) and getattr(mod, "_qkv", None) is None:
-            ws = [mod.query.weight, mod.key.weight, mod.value.weight]
-            if all(w.dtype == torch.float16 for w in ws):
-                bs = [mod.query.bias, mod.key.bias, mod.value.bias]
-                mod._qkv = (torch.cat(ws).contiguous(), None if bs[0] is None else torch.cat(bs).contiguous())
-    if not getattr(FD.StreamingBlock.forward, "_fast", False):
-        FD.StreamingBlock.forward = _dec_block_forward(FD.StreamingBlock.forward)
+FD.StreamingBlock.forward = _dec_block_forward
 
 
 # ===================================================================================== model preparation (in place)
@@ -819,7 +715,7 @@ def prepare_model(model):
         return
     # what the fixed prompt and timestep give every block is made once; the weights that made it (1.25 GB) are never used again
     if getattr(tm, "_cond", None) is None:             # (a try before this one may have run out of memory further down)
-        tm._cond = Conditioning(tm, model.prompt.to(device=model.device, dtype=tm.dtype), "fast")
+        tm._cond = Conditioning(tm, model.prompt.to(device=model.device, dtype=tm.dtype))
     for blk in tm.blocks:
         blk.attn2.to_k = blk.attn2.to_v = blk.attn2.norm_k = None
     tm.condition_embedder = None
@@ -834,10 +730,10 @@ def prepare_model(model):
             mod.weight.data = mod.weight.data.to(torch.float16)
             if mod.bias is not None:
                 mod.bias.data = mod.bias.data.to(torch.float16)
-    import recavsr.flashdecoder as FD
-    if not getattr(FD.local_attention, "_fast", False):
-        FD.local_attention = _make_dec_local_attention(FD.local_attention)
-    _prepare_dec_glue(dec)
+    for mod in dec.modules():
+        if isinstance(mod, FD.GroupedQueryAttention):          # one matrix for query, key and value
+            parts = (mod.query, mod.key, mod.value)
+            mod._qkv = torch.cat([p.weight for p in parts]).contiguous(), torch.cat([p.bias for p in parts]).contiguous()
     torch.cuda.empty_cache()
     tm._fast_prepared = True
 
@@ -881,14 +777,11 @@ def prepare_nvfp4_ffn(tm, block_ids):
 
 
 class Engine:
-    """Per-video state + optimized forward. step(lq) -> latents (== VideoStream.step); decode(latents, lq) -> list of
-    RGB chunks (== DecoderStream.step)."""
+    """Per-video state + optimized forward. step(lq) -> latents; decode(latents, lq) -> list of RGB chunks.
+    The options above must be set and place() called first (hybrid_recavsr.setup_engine)."""
 
     def __init__(self, model, height, width, seed, device, window=WINDOW):
-        prepare_model(model)
         tm = self.tm = model.transformer
-        if NVFP4_FFN_BLOCKS:
-            prepare_nvfp4_ffn(tm, NVFP4_FFN_BLOCKS)
         self.height, self.width, self.device, self.dtype = height, width, device, tm.dtype
         self.H, self.W = height // STRIDE, width // STRIDE
         self.heads = tm.heads
@@ -911,16 +804,14 @@ class Engine:
         if self.caches is not None:            # keep the KV buffers (no ~1.2 GB free/realloc per piece, no fragmentation):
             for c in self.caches:              # an empty slot map means the old planes are never read
                 c.frame_to_slot, c.next_frame = {}, 0
-        elif NO_ANCHOR:
-            self.caches = [KVCache(_ANCHOR_MAP.get(a, a), ROUTER["initial"], ROUTER["stride"], ROUTER["anchors"], storage=None)
-                           for a in ROUTER["actions"]]
         else:
-            self.caches = self.tm.new_caches(None)
+            self.caches = [KVCache(_ANCHOR_MAP.get(a, a) if NO_ANCHOR else a, ROUTER["initial"], ROUTER["stride"], ROUTER["anchors"])
+                           for a in ROUTER["actions"]]
         if self.swap and self.swap.waiting and self.turns is None: self.turns = offload.Turns(self.swap, self.caches)
         self.generator.manual_seed(seed)
         self.offset, self.previous = 0, None
         for c in (self.lq.c1, self.lq.c2): c.history, c.seen = None, 0          # the LQ convs' causal frame history
-        self.decoder = DecoderStream(self.model.decoder, self.device, torch.float16, "fast")
+        self.decoder = DecoderStream(self.model.decoder, self.device, torch.float16)
 
     def release(self, keep_kv=True):
         """drop the per-video state between pieces; reset() makes it again. keep_kv: the KV buffers stay allocated
@@ -931,11 +822,10 @@ class Engine:
         for c in (self.lq.c1, self.lq.c2): c.history, c.seen = None, 0
 
     # ------------------------------------------------------------------ transformer
-    def step(self, lq, noise=None):
+    def step(self, lq):
         frames = PREFIX_LATENTS if self.offset == 0 else BODY_LATENTS
-        if noise is None:
-            shape = (1, self.tm.in_channels, frames, self.height // 16, self.width // 16)
-            noise = torch.randn(shape, generator=self.generator, device=self.device, dtype=torch.float32)
+        shape = (1, self.tm.in_channels, frames, self.height // 16, self.width // 16)
+        noise = torch.randn(shape, generator=self.generator, device=self.device, dtype=torch.float32)
         recycle = torch.zeros_like(noise, dtype=self.dtype) if self.previous is None else self.previous
         latent = self._forward(noise, lq, recycle, self.offset)
         self.previous = latent[:, :, -BODY_LATENTS:].to(self.dtype).clone()
@@ -1012,9 +902,7 @@ class Engine:
                                          for v in (src, pos))
         return t
 
-    def _attention(self, cache, q, k, v, origin, qpos, frames, wh=None, ww=None):
-        if wh is None:
-            wh, ww = self.wh, self.ww
+    def _attention(self, cache, q, k, v, origin, qpos, frames, wh, ww):
         span, heads, D = self.span, self.heads, q.shape[-1]
         ids = sorted(cache.frame_to_slot) if cache.key is not None else []
         slots = tuple(cache.frame_to_slot[f] for f in ids)

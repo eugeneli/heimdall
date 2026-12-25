@@ -6,7 +6,8 @@ source takes the plastic look off; where they differ, the share rises. Noise and
 those must not come back: the noise of each frame is measured on its calmest areas, raises the limit and lowers the fixed share;
 steps on the 8-pixel grid of old codecs fade the whole mix out.
 """
-MODES = {"light": dict(floor=.12, top=.60, start=2.0, width=4.0), "auto": dict(floor=.25, top=.90, start=1.5, width=4.0), "strong": dict(floor=.45, top=.95, start=1.0, width=3.0)}
+MODES = {"light": dict(floor=.12, top=.60, start=2.0, width=4.0), "auto": dict(floor=.25, top=.90, start=1.5, width=4.0),
+         "strong": dict(floor=.45, top=.95, start=1.0, width=3.0)}
 NOISE_FREE, NOISE_FULL, PER_NOISE = 1.2, 3.0, 2.5     # brightness codes (of 255): no effect below, no fixed share above, limit raised per code
 BLOCKS_FREE, BLOCKS_FULL = .4, .8                     # blocks_of(): normal videos stay <= .39, the bad frames of a starved MPEG-4 file are at .9-1.5
 
@@ -15,15 +16,26 @@ def blocks_of(f):
     """how unevenly the brightness steps between neighbours are spread over the 8-pixel grid of a decoded frame (CPU, about 1 ms).
     Taken before the deblocking: that hides the grid from a measure, not from the eye"""
     import numpy as np
-    p = f.planes[0]; y = f.to_ndarray(format="gray") if f.format.components[0].bits != 8 or f.format.name[:3] in ("rgb", "bgr") else np.frombuffer(p, np.uint8).reshape(-1, p.line_size)[:f.height, :f.width]; r = 0.
+    p = f.planes[0]
+    y = f.to_ndarray(format="gray") if f.format.components[0].bits != 8 or f.format.name[:3] in ("rgb", "bgr") else np.frombuffer(p, np.uint8).reshape(-1, p.line_size)[:f.height, :f.width]
+    r = 0.
     for z in (y, y.T):
         z = z[::2].astype(np.int16); d = np.minimum(np.abs(z[:, 1:] - z[:, :-1]), 6); ok = (z[:, 1:] > 24) & (z[:, 1:] < 235); n = d.shape[1] // 8 * 8
         if ok.mean() < .05: return 0.                            # (nearly) black or white: nothing to measure
-        s = (d * ok)[:, :n].sum(0).reshape(-1, 8).sum(0) / np.maximum(1, ok[:, :n].sum(0).reshape(-1, 8).sum(0)); r += (s.max() - s.min()) / max(.05, s.mean()) / 2
+        s = (d * ok)[:, :n].sum(0).reshape(-1, 8).sum(0) / np.maximum(1, ok[:, :n].sum(0).reshape(-1, 8).sum(0))
+        r += (s.max() - s.min()) / max(.05, s.mean()) / 2
     return float(r)
 
 
-def rules(mode): return [3, MODES[mode], NOISE_FREE, NOISE_FULL, PER_NOISE, BLOCKS_FREE, BLOCKS_FULL]      # part of the resume key; first: version of the code below
+def calm_noise(torch, F, blur, y):
+    """typical fine noise (brightness codes of 255) of the calmest fifth of y (1,1,h,w); black bars and clipped areas don't count"""
+    n = F.avg_pool2d((y - blur(y, 1.0)).abs(), 8).flatten(); m = F.avg_pool2d(y, 8).flatten(); ok = (m > 24) & (m < 235)
+    return torch.nan_to_num(torch.nanquantile(torch.where(ok, n, torch.full_like(n, float("nan"))), .2), nan=0.)
+
+
+# part of the resume key; first: version of the code below
+def rules(mode):
+    return [3, MODES[mode], NOISE_FREE, NOISE_FULL, PER_NOISE, BLOCKS_FREE, BLOCKS_FULL]
 
 
 class Detail:
@@ -36,11 +48,7 @@ class Detail:
 
     def reset(self): self.w = self.y = self.noise = self.blocks = None; self.i = 0
 
-    def noise_of(self, y):
-        """typical fine noise of the calmest fifth of the picture; black bars and clipped areas don't count"""
-        torch, F = self.torch, self.F
-        n = F.avg_pool2d((y - self.blur(y, 1.0)).abs(), 8).flatten(); m = F.avg_pool2d(y, 8).flatten(); ok = (m > 24) & (m < 235)
-        v = torch.where(ok, n, torch.full_like(n, float("nan"))); return torch.nan_to_num(torch.nanquantile(v, .2), nan=0.)
+    def noise_of(self, y): return calm_noise(self.torch, self.F, self.blur, y)
 
     def weight(self, x, s, blocks):
         """share of the source, (1,1,h,w) at source resolution"""

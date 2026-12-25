@@ -1,6 +1,6 @@
 import QtQuick
 
-// label, (?) and dropdown of one setting; a dot and blue text mark one that differs from automatic
+// label, (?) and dropdown of one setting; a dot and gold text mark one that differs from automatic
 Item {
     id: r; height: 42
     property string key
@@ -10,16 +10,7 @@ Item {
         anchors.verticalCenter: parent.verticalCenter; spacing: 8
         Rectangle { width: 6; height: 6; radius: 3; color: Theme.accent; visible: r.s.changed; anchors.verticalCenter: parent.verticalCenter }
         Label { text: r.s.label; color: r.s.changed ? Theme.accent : Theme.text; anchors.verticalCenter: parent.verticalCenter }
-        Rectangle {
-            id: q; width: 17; height: 17; radius: 8.5; color: "transparent"; activeFocusOnTab: true
-            property bool isControl: true
-            readonly property bool lit: qm.containsMouse || activeFocus
-            border.width: 1; border.color: lit ? Theme.accent : "#6b6b70"; anchors.verticalCenter: parent.verticalCenter
-            Accessible.role: Accessible.StaticText; Accessible.name: r.s.label + ": " + r.s.help
-            Label { anchors.centerIn: parent; text: "?"; font.pixelSize: 11; color: q.lit ? Theme.accent : "#b9b9be" }
-            MouseArea { id: qm; anchors.fill: parent; anchors.margins: -5; hoverEnabled: true; cursorShape: Qt.WhatsThisCursor }
-            onLitChanged: { if (lit) root.showTip(r, r.s.help, 0); else root.hideTip(r) }
-        }
+        Mark { row: r; label: r.s.label; help: r.s.help }
     }
     Rectangle {
         id: d; width: 212; height: 32; radius: 7; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; activeFocusOnTab: true

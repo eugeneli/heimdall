@@ -33,12 +33,15 @@ def build(argv):
     import ctypes
     try: ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Heimdall")      # the taskbar shows our icon, not Python's
     except (AttributeError, OSError): pass
-    ui = QGuiApplication(argv); ui.setApplicationName("Heimdall"); ui.setWindowIcon(QIcon(str(HERE / "gui" / "icons" / "heimdall.ico"))); qmlRegisterType(player.VideoPane, "Upscaler", 1, 0, "VideoPane")
-    a = A.App(); e = QQmlApplicationEngine(); c = e.rootContext(); c.setContextProperty("App", a); c.setContextProperty("Player", a.player); c.setContextProperty("Render", a.render)
+    ui = QGuiApplication(argv); ui.setApplicationName("Heimdall"); ui.setWindowIcon(QIcon(str(HERE / "gui" / "icons" / "heimdall.ico")))
+    qmlRegisterType(player.VideoPane, "Upscaler", 1, 0, "VideoPane")
+    a = A.App(); e = QQmlApplicationEngine(); c = e.rootContext(); c.setContextProperty("App", a); c.setContextProperty("Player", a.player)
+    c.setContextProperty("Render", a.render)
     c.setContextProperty("Fixer", a.fixer); c.setContextProperty("Loop", a.fixer.loop)
     e.load(QUrl.fromLocalFile(str(HERE / "gui" / "qml" / "Main.qml")))            # (loadData deadlocks with Python types)
     if not e.rootObjects(): raise RuntimeError("the window could not be built")
-    w = e.rootObjects()[0]; a.render.window = w; P = a.player; sides = ((P.left, w.findChild(QQuickItem, "paneLeft")), (P.right, w.findChild(QQuickItem, "paneRight")))
+    w = e.rootObjects()[0]; a.render.window = w; P = a.player
+    sides = ((P.left, w.findChild(QQuickItem, "paneLeft")), (P.right, w.findChild(QQuickItem, "paneRight")))
     for s, p in sides: s.pane = p
 
     def fit():
@@ -62,14 +65,18 @@ def build(argv):
 def first():
     """one window per data folder: a second one would share its project files and the GPU. Shows the first one instead"""
     import ctypes, hashlib, app as A
-    U, K = ctypes.windll.user32, ctypes.WinDLL("kernel32", use_last_error=True); name = "Local\\upscaler_window_" + hashlib.sha1(str(A.DATA.resolve()).lower().encode()).hexdigest()[:12]
+    U, K = ctypes.windll.user32, ctypes.WinDLL("kernel32", use_last_error=True)
+    name = "Local\\upscaler_window_" + hashlib.sha1(str(A.DATA.resolve()).lower().encode()).hexdigest()[:12]
     K.CreateMutexW(None, 0, name)
     if ctypes.get_last_error() != 183: return True
     F = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
 
     def look(h, _):
-        b = ctypes.create_unicode_buffer(300); U.GetWindowTextW(ctypes.c_void_p(h), b, 300); c = ctypes.create_unicode_buffer(80); U.GetClassNameW(ctypes.c_void_p(h), c, 80)
-        if c.value.startswith("Qt") and (b.value == "Heimdall" or b.value.endswith(" - Heimdall")): U.ShowWindow(ctypes.c_void_p(h), 9 if U.IsIconic(ctypes.c_void_p(h)) else 5); U.SetForegroundWindow(ctypes.c_void_p(h)); return False
+        b = ctypes.create_unicode_buffer(300); U.GetWindowTextW(ctypes.c_void_p(h), b, 300); c = ctypes.create_unicode_buffer(80)
+        U.GetClassNameW(ctypes.c_void_p(h), c, 80)
+        if c.value.startswith("Qt") and (b.value == "Heimdall" or b.value.endswith(" - Heimdall")):
+            U.ShowWindow(ctypes.c_void_p(h), 9 if U.IsIconic(ctypes.c_void_p(h)) else 5); U.SetForegroundWindow(ctypes.c_void_p(h))
+            return False
         return True
     U.EnumWindows(F(look), None); return False
 
@@ -78,7 +85,8 @@ def main():
     if not first(): return 0
     ui, a, e, w = build(sys.argv)
     import render
-    last = a.prefs.get("last_video"); going = last and os.path.exists(last) and render.alive(a.where(last)[0])        # a render goes on without a window: show it
+    # a render goes on without a window: show it
+    last = a.prefs.get("last_video"); going = last and os.path.exists(last) and render.alive(a.where(last)[0])
     if len(sys.argv) > 1 or going: QTimer.singleShot(0, lambda: a.open(last if going else sys.argv[1]))
     global STARTED; STARTED = True                               # the window is up: later errors only go to the log
     return ui.exec()

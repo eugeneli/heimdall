@@ -2,20 +2,15 @@
   python -I -X utf8 gui/analyse.py VIDEO FOLDER
 1. index.npy: the timestamp of every frame (exact frame numbers)   2. timing and interlacing   3. scene cuts (scan_<key>.json)
 4. faces in about one frame per two seconds (faces_<key>.json): the spots to check, and what a full render needs first
-Prints one JSON object per line: index, jump, timing, interlaced, cuts, faces, scanned, failed. Ends when its stdin closes."""
-import json, os, sys, threading
+Prints one JSON object per line: index, jump, timing, interlaced, scanning, cuts, faces, scanned, failed. Ends when its stdin closes."""
+import os, sys, threading
 from fractions import Fraction
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]; sys.dont_write_bytecode = True; sys.path.insert(0, str(ROOT))
-OUT = os.fdopen(os.dup(1), "w", encoding="utf8", buffering=1); os.dup2(2, 1); sys.stdout = sys.stderr
-IN = os.fdopen(os.dup(0), "r", encoding="utf8"); _nul = os.open(os.devnull, os.O_RDONLY); os.dup2(_nul, 0)   # on Windows a thread waiting on
-#                                       stdin blocks every library and child process that only looks at that handle
+ROOT = Path(__file__).resolve().parents[1]; sys.dont_write_bytecode = True; sys.path[:0] = [str(ROOT), str(ROOT / "gui")]
+from messages import end_with_window, send
 import av, numpy as np
 import deinterlace as D, recavsr_util as U
-
-
-def send(event, **kw): OUT.write(json.dumps(dict(event=event, **kw)) + "\n"); OUT.flush()
 
 
 class Jump(Exception):
@@ -46,7 +41,8 @@ def index(src, out, T=None):
                 low = low + 1 if p.pts < top - sec else 0
                 if low >= 25 or p.pts > top + 60 * sec and jumped(src, top / sec, p.pts / sec): raise Jump((top - (v.start_time or 0)) / sec)
             top = p.pts if top is None else max(top, p.pts); a.append(p.pts)
-    P = np.sort(np.frombuffer(a, np.int64)); P = D.whole(P, T) if T else P; tmp = out.with_suffix(".tmp.npy"); U.save_npy(tmp, P); os.replace(tmp, out); return P
+    P = np.sort(np.frombuffer(a, np.int64)); P = D.whole(P, T) if T else P; tmp = out.with_suffix(".tmp.npy"); U.save_npy(tmp, P)
+    os.replace(tmp, out); return P
 
 
 def interlaced(src, P):
@@ -73,7 +69,7 @@ def interlaced(src, P):
 
 
 def main(src, folder):
-    threading.Thread(target=lambda: (IN.read(), os._exit(0)), daemon=True).start()
+    end_with_window()
     folder.mkdir(parents=True, exist_ok=True); U.drop_broken(folder)
     T = None if src.lower().endswith(".dei") else D.fields(src)
     try: P = index(src, folder / "index.npy", T)

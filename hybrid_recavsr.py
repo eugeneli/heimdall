@@ -28,19 +28,21 @@ import hybrid_detail as KD
 import hybrid_grain as GR
 
 # env switches that change a render's output: part of the resume key, so a rerun with another value renders anew
-ENV_KEYS = ("DEBLOCK_ARGS", "DEBLOCK_SHIFT", "RENDER_CODEC", "SVT_CRF", "SVT_PARAMS", "SVT_PRESET")
+ENV_KEYS = ("RENDER_CODEC", "SVT_CRF")
 OV, WARM = 8, 4               # overlap of two pieces: 4 warm-up frames + 4 crossfade
 say = U.say
 
 
 def get_args():
     ap = argparse.ArgumentParser()
-    ap.add_argument("input"); ap.add_argument("output"); ap.add_argument("--external", help="the same video upscaled by another program, frame for frame: used for small faces")
+    ap.add_argument("input"); ap.add_argument("output")
+    ap.add_argument("--external", help="the same video upscaled by another program, frame for frame: used for small faces")
     ap.add_argument("--engine-wh", required=True); ap.add_argument("--out-wh", default=None)
     ap.add_argument("--small-face", type=int, default=50, help="faces below this many source pixels skip the diffusion model")
     ap.add_argument("--force-small", default="", help="extra frame ranges to keep off the diffusion model, e.g. 1200-1500,9000-9400")
     ap.add_argument("--tone-anchor", type=float, default=0.85); ap.add_argument("--no-deblock", action="store_true")
-    ap.add_argument("--keep-detail", default="light", choices=["light", "auto", "strong", "off"], help="mix the source back in where the model redrew small detail (hybrid_detail.py)")
+    ap.add_argument("--keep-detail", default="light", choices=["light", "auto", "strong", "off"],
+                    help="mix the source back in where the model redrew small detail (hybrid_detail.py)")
     ap.add_argument("--grain", default="auto", choices=["auto", "off"], help="put back the source's own grain that the model cleaned away (hybrid_grain.py)")
     ap.add_argument("--nvfp4-ffn", type=int, default=20); ap.add_argument("--mid-win", default="14x22")
     ap.add_argument("--keep-anchor", action="store_true", help="keep the KV anchor planes (slower, more VRAM)")
@@ -56,7 +58,7 @@ def get_args():
     ap.add_argument("--tilted-zero", type=float, default=0.25, help="skip tilted tracks the unturned face pass also found in this share of samples (mild tilt)")
     ap.add_argument("--mc-min-drift", type=float, default=0.25, help="--mc-lock auto: median camera shift per frame that turns MC on")
     ap.add_argument("--no-pose", action="store_true", help="no pose pass: faces from the face detector only")
-    ap.add_argument("--no-face-blend", action="store_true", help="skip the built-in face blend (then run hybrid_facefix.py afterwards, as before)")
+    ap.add_argument("--no-face-blend", action="store_true", help="skip the built-in face blend (then run hybrid_facefix.py afterwards)")
     ap.add_argument("--codec", choices=["x264", "av1"], default="x264", help="av1: SVT-AV1 preset 5 straight from the render (no slower: the "
                     "encoder runs beside the GPU), a final file with no re-encode; x264: crf --crf, a near-lossless master")
     ap.add_argument("--av1-crf", type=int, default=16, help="SVT-AV1 crf for --codec av1 (16: more texture kept than x265 medium crf 16, ~28%% smaller)")
@@ -83,16 +85,8 @@ class Reader(R.Reader):
                 from av.filter import Graph
                 g = self._g = Graph(); self._i = 0
                 self._b = g.add_buffer(width=f.width, height=f.height, format=f.format, time_base=Fraction(1, 1000))
-                # for tests: DEBLOCK_ARGS = the filter's options; DEBLOCK_SHIFT = "x,y" pixels of padding that put
-                # a shifted block grid (e.g. a source cropped after compression) on the filter's 8x8 grid, cropped off after
-                args = os.environ.get("DEBLOCK_ARGS", "filter=weak:block=8:alpha=0.09:beta=0.05:planes=1")
-                sx, sy = (int(v) for v in os.environ.get("DEBLOCK_SHIFT", "0,0").split(","))
-                chain = [g.add("pad", f"{f.width + sx}:{f.height + sy}:{sx}:{sy}")] if sx or sy else []
-                chain.append(g.add("deblock", args))
-                if sx or sy: chain.append(g.add("crop", f"{f.width}:{f.height}:{sx}:{sy}"))
-                self._s = g.add("buffersink")
-                for x, y in zip([self._b] + chain, chain + [self._s]): x.link_to(y)
-                g.configure()
+                d, self._s = g.add("deblock", "filter=weak:block=8:alpha=0.09:beta=0.05:planes=1"), g.add("buffersink")
+                self._b.link_to(d); d.link_to(self._s); g.configure()
             cs, cr = f.colorspace, f.color_range
             f.pts, f.time_base = self._i, Fraction(1, 1000); self._i += 1
             self._b.push(f); f = self._s.pull(); f.colorspace, f.color_range = cs, cr
@@ -136,32 +130,6 @@ class Fixer:
         return t * (1 - m) + s * m
 
 
-class StageProf:
-    """RENDER_PROF=1: per-stage GPU time (CUDA events on the main stream, read at the end) and host time
-    (launch + any blocking wait) for the render loop. Off: a no-op context, nothing recorded."""
-    def __init__(s, torch, on):
-        s.t, s.on, s.ev, s.host = torch, on, {}, {}
-
-    def __call__(s, name):
-        return s._Ctx(s, name)
-
-    class _Ctx:
-        def __init__(c, p, name): c.p, c.name = p, name
-        def __enter__(c):
-            if c.p.on:
-                c.a = c.p.t.cuda.Event(enable_timing=True); c.a.record(); c.h = time.perf_counter()
-        def __exit__(c, *x):
-            if c.p.on:
-                b = c.p.t.cuda.Event(enable_timing=True); b.record()
-                c.p.host[c.name] = c.p.host.get(c.name, 0.0) + time.perf_counter() - c.h
-                c.p.ev.setdefault(c.name, []).append((c.a, b))
-
-    def report(s):
-        if not s.on: return {}
-        s.t.cuda.synchronize()
-        return {k: dict(gpu_s=sum(a.elapsed_time(b) for a, b in v) / 1000, host_s=s.host[k], calls=len(v)) for k, v in s.ev.items()}
-
-
 def setup_engine(rt, a):
     """the engine's options, and the weights where --resident wants them"""
     FC = rt.FC
@@ -175,25 +143,24 @@ def setup_engine(rt, a):
     if a.mc_lock != "off": import mc_staticlock; mc_staticlock.GRAPHS = R.GRAPHS
 
 
-def skip_piece(rt, eng, sk, ahead, esize, pr, finish, count):
+def skip_piece(rt, eng, sk, ahead, esize, finish, count):
     """--skip-frames: one piece, sk = its hybrid_skip.Skipper. The model sees only the chosen frames; all go to finish(job frame, x) in order.
     ahead() starts the check of the piece after this one"""
     k = 0; eh, ew = esize; FC = rt.FC
     while True:
         size = 21 if k == 0 else 8
-        with pr("skip: choose"): keys = sk.block(k, size)
+        keys = sk.block(k, size)
         if not keys: break
-        with pr("lq prep"): lq = FC.prepare_block_gpu(sk.lr(keys), len(keys), size, esize, rt.device)
-        with pr("skip: check"):                                     # what the next block needs, started before this one's model step
-            sk.ahead(sk.keys[-1] + sk.NEXT)
-            if sk.keys[-1] == sk.n - 1: ahead()
-        with pr("dit step"): lat = eng.step(lq)
-        with pr("decoder"): chunks = eng.decode(lat, lq)
+        lq = FC.prepare_block_gpu(sk.lr(keys), len(keys), size, esize, rt.device)
+        sk.ahead(sk.keys[-1] + sk.NEXT)
+        if sk.keys[-1] == sk.n - 1: ahead()
+        lat = eng.step(lq)
+        chunks = eng.decode(lat, lq)
         left = len(keys)
         while chunks:
             rgb = chunks.pop(0); take = min(left, rgb.shape[2]); left -= take
             for c in range(take):
-                with pr("skip: make"): done = sk.finished(k, rgb[0, :, c, :eh, :ew].float())
+                done = sk.finished(k, rgb[0, :, c, :eh, :ew].float())
                 for t, x in done: finish(sk.at + t, x)
                 k += 1
             del rgb
@@ -203,18 +170,18 @@ def skip_piece(rt, eng, sk, ahead, esize, pr, finish, count):
 
 def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
     """One encoder for the whole segment; pieces are joined on the GPU before the post chain (static lock, realism, grain)."""
-    torch = rt.torch; dev = rt.device; n = B - A; t0 = time.perf_counter(); pr = StageProf(torch, os.environ.get("RENDER_PROF") == "1")
+    torch = rt.torch; dev = rt.device; n = B - A; t0 = time.perf_counter()
     ew, eh = (int(v) for v in a.engine_wh.split("x")); esize = (eh, ew)
     ow, oh = (int(v) for v in (a.out_wh or a.engine_wh).split("x")); size = (oh, ow); wh = (info["width"], info["height"])
     batch = 4 if eh * ew * 4 <= R.POST_BATCH_PX else 2
     H, W = rt.padded_size(*esize); FC = rt.FC
     setup_engine(rt, a)
     Reader.deblock = not a.no_deblock
-    rd0 = Reader(a.input, A, n, wh, torch, blocks=a.keep_detail != "off"); store = R.Store(rd0, rt, size, banded=True)
+    rd0 = Reader(a.input, A, n, wh, torch, blocks=a.keep_detail != "off"); store = R.Store(rd0, rt, size)
     part = str(out) + ".part.mp4"
-    writer = R.Writer(rt, part, ow, oh, info["fps"], a.preset, a.crf, "yuv420p10le", batch=batch)
+    writer = R.Writer(rt, part, ow, oh, info["fps"], a.preset, a.crf, batch=batch)
     mix = None
-    if getattr(a, "face_dir", None):
+    if a.face_dir:
         Wf = wait_faces(a.face_dir, A, B)
         if Wf:
             mix = FX.Mixer(torch, rt.F, dev, Fixer, wh, (ow, oh), Wf, a.external, a.span)
@@ -226,25 +193,23 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
     assert P[0][0] == A and P[-1][1] == B and all(x[1] == y[0] for x, y in zip(P, P[1:])), "plan does not cover the segment"
     gc.collect(); torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats(dev)
     r0 = torch.cuda.memory_stats(dev).get("num_alloc_retries", 0); sec = dict(R=0.0, T=0.0); frames = dict(R=0, T=0); cut = {x for x, _ in shots}
-    cpr = None
-    if os.environ.get("RENDER_PROF") == "2":           # cProfile of the main render thread
-        import cProfile; cpr = cProfile.Profile(); cpr.enable()
     with torch.inference_mode(), torch.cuda.device(dev):
         ra.mc_lock = a.mc_lock
         if a.mc_lock == "auto":                         # shots with camera drift (motion from the scan thread, else here)
             mo = HM.segment_motion(a.input, A, B, info_scan["cuts"], Path(a.worker).parent)
             ra.mc_shots = {s for s, m in mo.items() if m >= a.mc_min_drift}
             say(f"  MC-StaticLock auto: {len(ra.mc_shots)} of {len(mo)} shots ({sum(e - s for s, e in shots if s in ra.mc_shots)} of {n} frames)")
-        post = R.Post(rt, ra, store, shots, A, writer, size, batch)
+        post = R.Post(rt, ra, store, shots, A, writer)
         tail = {}; fix = Fixer(rt, wh[1], size, a.tone_anchor)
         keep = None if a.keep_detail == "off" else KD.Detail(torch, rt.F, fix.blur, a.keep_detail, wh[::-1], rt.lw)
-        tf = Path(a.face_dir) / f"tilted_{A}_{B}.json" if getattr(a, "face_dir", None) else None
+        tf = Path(a.face_dir) / f"tilted_{A}_{B}.json" if a.face_dir else None
         if a.tilted == "upright" and tf is not None and tf.exists() and json.loads(tf.read_text()):
             import hybrid_upright as HU
             def rd(f0, k):
                 r = Reader(a.input, f0, k, wh, torch)
                 for _ in range(k): yield r.get()
-            up = HU.build(rt, FC, json.loads(tf.read_text()), rd, A, B, info_scan["cuts"], wh, size, HF.PIECE, OV, WARM, say, eh * ew, a.tilted_max, a.tilted_zero)
+            up = HU.build(rt, FC, json.loads(tf.read_text()), rd, A, B, info_scan["cuts"], wh, size, HF.PIECE, OV, WARM, say, eh * ew,
+                          a.tilted_max, a.tilted_zero)
             gc.collect(); torch.cuda.empty_cache()
             if up is not None:
                 post.pre_hook = up
@@ -258,18 +223,18 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
             else: post.push(x.clamp(-1, 1)[None])
 
         def finish(g, x, p):                     # g: source frame, x: the model's (3,h,w) frame of piece p
-            with pr("resize+tone"):
-                if size != esize: x = rt.FP.lanczos_f32(x[None], mh, mw)[0]   # = rt.resize to 4e-7, 10x faster
-                o = S(g - A); x = fix.tone(x, o)
-                if keep is not None: x = keep(x, o, rd0.blocks[g - A])
-            with pr("post (staticlock, grain, encode handoff)"): emit(g, x, p)
+            if size != esize: x = rt.FP.lanczos_f32(x[None], mh, mw)[0]
+            o = S(g - A); x = fix.tone(x, o)
+            if keep is not None: x = keep(x, o, rd0.blocks[g - A])
+            emit(g, x, p)
 
         eng = None; mh, mw = rt.lanczos(eh, size[0]), rt.lanczos(ew, size[1])
         def end(i): e = P[i][1]; return e if (e == B or e in cut) else min(e + OV, P[i + 1][1])
         skipper = {}; through = [0, 0]           # --skip-frames: frames through the model, of all (the overlaps count twice)
         if a.skip_frames: import hybrid_skip as SK; graphs = SK.prepare(wh[1], wh[0], eh, ew, R.GRAPHS)
         def check_piece(i):
-            if i < len(P) and P[i][2] == "R" and i not in skipper: skipper[i] = SK.Skipper(store, P[i][0] - A, end(i) - P[i][0], graphs); skipper[i].ahead(SK.AHEAD)
+            if i < len(P) and P[i][2] == "R" and i not in skipper:
+                skipper[i] = SK.Skipper(store, P[i][0] - A, end(i) - P[i][0], graphs); skipper[i].ahead(SK.AHEAD)
         for i, p in enumerate(P):
             ts = time.perf_counter(); s, e, kind = p; e2 = end(i); assert e2 == e or 0 < e2 - e <= OV      # a next piece shorter than OV is crossfaded whole
             if kind == "T":
@@ -285,15 +250,17 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
                 if keep is not None: keep.reset()
                 if eng is None: eng = FC.Engine(rt.model, H, W, 42, dev)        # built once per segment, then reset per piece
                 else: eng.reset(42)
-                if a.skip_frames: check_piece(i); skip_piece(rt, eng, skipper.pop(i), lambda: check_piece(i + 1), esize, pr, lambda j, x: finish(A + j, x, p), through)
+                if a.skip_frames:
+                    check_piece(i)
+                    skip_piece(rt, eng, skipper.pop(i), lambda: check_piece(i + 1), esize, lambda j, x: finish(A + j, x, p), through)
                 else:
                     for start, valid, block in rt.block_schedule(e2 - s):
                         lo = s - A + start
-                        with pr("reader wait"): store.pull_to(lo + valid)
-                        with pr("lq prep"): lq = FC.prepare_block_gpu(store.lr_range(lo, lo + valid), valid, block, esize, dev)
-                        with pr("dit step"): lat = eng.step(lq)
+                        store.pull_to(lo + valid)
+                        lq = FC.prepare_block_gpu(store.gpu(lo, lo + valid), valid, block, esize, dev)
+                        lat = eng.step(lq)
                         left, g = valid, s + start
-                        with pr("decoder"): chunks = eng.decode(lat, lq)
+                        chunks = eng.decode(lat, lq)
                         while chunks:
                             rgb = chunks.pop(0); take = min(left, rgb.shape[2])
                             for c in range(take): finish(g, rgb[0, :, c, :eh, :ew].float(), p); g += 1
@@ -302,15 +269,13 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
                 eng.release()
             torch.cuda.synchronize(dev); sec[kind] += time.perf_counter() - ts; frames[kind] += e - s
         assert not tail
-        with pr("post finish"): ps = post.finish()
-    if cpr is not None:
-        cpr.disable(); cpr.dump_stats(os.environ.get("RENDER_PROF_OUT", str(out) + ".prof"))
+        ps = post.finish()
     written, drain = writer.close(); assert written == n and U.packets(part) == n - getattr(writer, "dropped", 0), (written, n)
     os.replace(part, out)
     st = dict(frames=n, src_start=A, sec=sec, kind_frames=frames, wall_gpu_s=time.perf_counter() - t0, encode_drain_s=drain, enc_busy_s=writer.enc_busy,
               s_per_300f_steady=300 * sec["R"] / max(1, frames["R"]), face_frames=mix.n if mix else 0, writer_stall_s=writer.stall, source_mix_max=fix.mixed, grain_added=round(gr.added / max(1, (n + 49) // 50), 3) if a.grain != "off" else None,
               through_model=through if a.skip_frames else None, peak_reserved_gb=torch.cuda.max_memory_reserved(dev) / 2 ** 30,
-              alloc_retries=torch.cuda.memory_stats(dev).get("num_alloc_retries", 0) - r0, prof=pr.report(), conv_busy_s=getattr(writer, "conv_busy", None), **ps)
+              alloc_retries=torch.cuda.memory_stats(dev).get("num_alloc_retries", 0) - r0, conv_busy_s=writer.conv_busy, **ps)
     Path(stats).write_text(json.dumps(st))
     say(f"  done: [{A}, {B}) {n}f in {st['wall_gpu_s']:.0f}s | ReCaVSR {frames['R']}f {st['s_per_300f_steady']:.1f} s/300f | external/source "
         f"{frames['T']}f {300 * sec['T'] / max(1, frames['T']):.1f} s/300f | drain {drain:.0f}s peak {st['peak_reserved_gb']:.2f} GB "
@@ -360,7 +325,8 @@ def scan_faces_ahead(a, info, scan, plan, segs, job, work, ready=None, before=No
                         if t == 3: raise
                         say(f"  face scan of [{s['a']}, {s['b']}) failed ({e!r}), trying again"); time.sleep(10)
                 if a.mc_lock == "auto": HM.segment_motion(a.input, s["a"], s["b"], scan["cuts"], work)
-                tmp = f.with_suffix(".tmp"); tmp.write_text(json.dumps(W if blend else {})); os.replace(tmp, f)                # last: the worker reads the motion once this is there
+                # last: the worker reads the motion once this is there
+                tmp = f.with_suffix(".tmp"); tmp.write_text(json.dumps(W if blend else {})); os.replace(tmp, f)
         except Exception as e:
             err.write_text(repr(e)); raise
     th = threading.Thread(target=run, daemon=True); th.start(); return th
@@ -370,14 +336,18 @@ def check_external(a, total):
     import av, numpy as np
     n = U.packets(a.external)
     if n != total: sys.exit(f"External file has {n} frames, the input {total}: not usable")
-    def grab(path, k, m):
-        c = av.open(path); v = c.streams.video[0]; t = round(k / float(v.average_rate) / v.time_base); c.seek(t, stream=v); L = []
-        for f in c.decode(v):
-            if f.pts >= t - 2: L.append(f.reformat(width=160, height=90, format="gray", interpolation="AREA").to_ndarray().astype(np.float32))
-            if len(L) == m: return np.stack(L)
+    def grab(path, k, m):                                                     # frames k .. k + m - 1, by their numbers
+        with av.open(path) as c:
+            v = c.streams.video[0]; v.thread_type = "AUTO"; fps = float(U.snap_fps(v)); first = U.first_pts(path); L = []
+            for f in U.frames_from(c, v, fps, first, k):
+                if round(float((f.pts - first) * v.time_base) * fps) >= k:
+                    L.append(f.reformat(width=160, height=90, format="gray", interpolation="AREA").to_ndarray().astype(np.float32))
+                if len(L) == m: return np.stack(L)
     votes = []
-    for q in range(1, 10):
-        k = total * q // 10; s = grab(a.input, k, 5); z = grab(a.external, k, 5); s, z = (x - x.mean((1, 2), keepdims=True) for x in (s, z))
+    for k in sorted({min(total * q // 10, total - 5) for q in range(1, 10)} if total >= 5 else ()):
+        s = grab(a.input, k, 5); z = grab(a.external, k, 5)
+        if s is None or z is None: continue                                    # (damaged there)
+        s, z = (x - x.mean((1, 2), keepdims=True) for x in (s, z))
         if np.abs(s[1:] - s[:-1]).mean() < .8: continue                       # still image: no timing information
         votes.append(int(np.argmin([np.abs(s[2 + o] - z[2]).mean() for o in (-2, -1, 0, 1, 2)])) - 2)
     if votes and sorted(votes)[len(votes) // 2] != 0: sys.exit(f"External file is not frame-aligned with the input (offsets {votes})")
@@ -386,14 +356,26 @@ def check_external(a, total):
 
 def prepare(a, info, D, scan_dir=None):
     """the scans (cached in D) and everything that follows from them: cuts, pieces, segments and the work folder of this render"""
-    D.mkdir(exist_ok=True); U.drop_broken(D); scan = U.scan(a.input, scan_dir); total = scan["frames"]; B = min(total, a.start + a.frames) if a.frames else total; A = a.start
+    D.mkdir(exist_ok=True); U.drop_broken(D); scan = U.scan(a.input, scan_dir); total = scan["frames"]
+    B = min(total, a.start + a.frames) if a.frames else total; A = a.start
     faces = HF.scan_faces(a.input, scan, HF.cache_file(D, a.input))
     if a.external: check_external(a, total)
     edges = [A] + [c for c in scan["cuts"] if A < c < B] + [B]; plan = HF.pieces(edges, faces, a.small_face)
     force = [tuple(int(v) for v in r.split("-")) for r in a.force_small.split(",") if r]
     plan = [(p, q, "T" if any(p < y and q > x for x, y in force) else r) for p, q, r in plan]
     segs = RR.plan(A, B, scan["cuts"], a.seg)
-    ident = [a.engine_wh, a.out_wh, a.tone_anchor, a.no_deblock, a.nvfp4_ffn, a.mid_win, a.keep_anchor, a.crf, a.preset, a.seg, 2, a.external and U.source_key(a.external), plan] + (["span"] if a.span else []) + ([] if a.no_face_blend else ["faces"]) + ([] if a.no_face_blend or a.no_pose else ["pose"]) + ([] if a.mc_lock == "off" else ["mc", a.mc_lock] + ([a.mc_min_drift] if a.mc_lock == "auto" else [])) + (["av1", a.av1_crf] if a.codec == "av1" else []) + ([] if a.keep_detail == "off" else ["detail", KD.rules(a.keep_detail)]) + ([] if a.grain == "off" else ["grain", GR.VERSION]) + ([] if a.tilted == "off" else ["upright", a.tilted_max, a.tilted_zero]) + ([] if (FX.LO, FX.HI) == (52, 60) else ["limit", FX.LO, FX.HI]) + sorted((k, v) for k, v in os.environ.items() if k in ENV_KEYS)
+    ident = ([a.engine_wh, a.out_wh, a.tone_anchor, a.no_deblock, a.nvfp4_ffn, a.mid_win, a.keep_anchor, a.crf, a.preset, a.seg, 2,
+              a.external and U.source_key(a.external), plan]
+             + (["span"] if a.span else [])
+             + ([] if a.no_face_blend else ["faces"])
+             + ([] if a.no_face_blend or a.no_pose else ["pose"])
+             + ([] if a.mc_lock == "off" else ["mc", a.mc_lock] + ([a.mc_min_drift] if a.mc_lock == "auto" else []))
+             + (["av1", a.av1_crf] if a.codec == "av1" else [])
+             + ([] if a.keep_detail == "off" else ["detail", KD.rules(a.keep_detail)])
+             + ([] if a.grain == "off" else ["grain", GR.VERSION])
+             + ([] if a.tilted == "off" else ["upright", a.tilted_max, a.tilted_zero])
+             + ([] if (FX.LO, FX.HI) == (52, 60) else ["limit", FX.LO, FX.HI])
+             + sorted((k, v) for k, v in os.environ.items() if k in ENV_KEYS))
     if a.skip_frames: import hybrid_skip; ident += ["skip", hybrid_skip.VERSION]
     if info.get("untagged_hd"): ident.append("bt709")           # read as BT.601 before: the finished parts of such a render have other colours
     if getattr(a, "no_pose_model", False): ident.append("no pose model")
@@ -414,7 +396,7 @@ def main():
     a = get_args(); a.input = str(Path(a.input).resolve()); a.external = a.external and str(Path(a.external).resolve())
     if a.span and a.external: sys.exit("--span is the stand-in for a missing --external file: use one of them")
     info = U.probe(a.input)
-    if a.codec == "av1": os.environ["RENDER_CODEC"], os.environ["SVT_CRF"] = "av1", str(a.av1_crf)   # read by R.Post's writer
+    if a.codec == "av1": os.environ["RENDER_CODEC"], os.environ["SVT_CRF"] = "av1", str(a.av1_crf)   # read by R.Writer
     if a.worker:
         w = json.loads(Path(a.worker).read_text()); rt = R.Runtime(); a.face_dir = None if a.no_face_blend else Path(a.worker).parent
         ra = R.settings()

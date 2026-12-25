@@ -14,14 +14,12 @@ v.thread_type = "AUTO"
 early = round(30 / float(v.average_rate or 25) / float(v.time_base)) if a else 0     # the decoder can drop the very frame it was sent to
 c.seek(max(min(a, 0), a - early), stream=v, backward=True, any_frame=False)
 W = np.array([0.299, 0.587, 0.114], np.float32)
-d, h, prev, ph, first, t0 = [], [], None, None, None, None
+d, h, prev, ph, first = [], [], None, None, None
 for f in c.decode(v):
     if f.pts < a:
         continue
     if 0 <= b <= f.pts:
         break
-    if t0 is None:
-        t0 = f.pts
     y = (f.reformat(width=160, height=120, format="rgb24", interpolation="AREA").to_ndarray().astype(np.float32) @ W) / 255
     hist = np.histogram(y, bins=32, range=(0, 1))[0] / y.size
     if first is None:

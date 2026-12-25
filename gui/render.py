@@ -1,18 +1,16 @@
 """The window's side of a full render: starts gui/full.py, follows its status file, shows its live pictures. The render process does
 not need the window: it can go on without it, and a window opened later finds it again."""
-import ctypes, hashlib, json, os, shutil, time
+import ctypes, json, os, shutil, time
 from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QImage, QWindow
 
 import live, sizing as S
+from live import lock_name
 
 ROOT = Path(__file__).resolve().parents[1]
 ACTIVE = ("waiting", "running", "pausing")
-
-
-def lock_name(d): return "Local\\upscaler_render_" + hashlib.sha1(str(Path(d).resolve()).lower().encode()).hexdigest()[:16]
 
 
 def alive(d):
@@ -27,7 +25,8 @@ class Render(QObject):
 
     def __init__(self, app):
         super().__init__(app); self.app, self.p, self.state, self.st, self.ring, self.window = app, None, "", {}, None, None
-        self.older = []; self.started, self.parts, self.files, self.frame, self.held, self.was_live, self.leave, self.hold = 0.0, [], set(), -1, None, False, False, False
+        self.older = []
+        self.started, self.parts, self.files, self.frame, self.held, self.was_live, self.leave, self.hold = 0.0, [], set(), -1, None, False, False, False
         self.poll = QTimer(self); self.poll.setInterval(400); self.poll.timeout.connect(self._poll)
         self.tick = QTimer(self); self.tick.setSingleShot(True); self.tick.setTimerType(Qt.TimerType.PreciseTimer); self.tick.timeout.connect(self._tick)
 
@@ -74,19 +73,23 @@ class Render(QObject):
         for d, n in [(self.dir, need * (2 if same else 1))] + ([] if same else [(out.parent, need)]):
             try: free = shutil.disk_usage(d).free / 2 ** 30
             except OSError: a.notice("engine", "The video can't be saved there. Choose another folder."); return
-            if free < n: a.notice("engine", f"Not enough space on {os.path.splitdrive(str(Path(d).resolve()))[0]} (needs up to {n:.0f} GB, {free:.0f} GB free)."); return
+            if free < n:
+                a.notice("engine", f"Not enough space on {os.path.splitdrive(str(Path(d).resolve()))[0]} (needs up to {n:.0f} GB, {free:.0f} GB free).")
+                return
         e = a.value("ai_size"); real = any(m.get("full") and [m["w"], m["h"]] == e for m in a.learned())
         lo, hi = a.part(); part = dict(start=lo, frames=hi - lo) if hi - lo < a.info["frames"] else {}
         self._shelve(); sec = (hi - lo) * a.speed(e, a.skips())[0] / 1000
         ahead = round(min(.25, max(.02, 60 / (60 + sec))), 3)                  # the bar's share for what comes before the first frame (about a minute)
-        a.project["render"] = dict(part, ahead=ahead, id=f"{int(time.time())}", file=a.src, out=str(out), size=e, source=list(a.source()), settings=st, tested=real, label="Full render, " + a._label(e), asked=a._signature())
+        a.project["render"] = dict(part, ahead=ahead, id=f"{int(time.time())}", file=a.src, out=str(out), size=e, source=list(a.source()),
+                                   settings=st, tested=real, label="Full render, " + a._label(e), asked=a._signature())
         (self.dir / "render_status.json").unlink(missing_ok=True); a.dismiss("fixes"); a.fixer.begin_render(st["output"], lo, hi); a.save(); self.resume()
 
     @Slot()
     def resume(self):
         a = self.app
         if self.busy() or a.job or a.fixer.state: return
-        a.dismiss("engine"); a.fixer.left_out(self.spec()["settings"]["output"], *self.stretch()); a.player.pause(); self.state, self.st = "waiting", {}; self.poll.start(); self._poll(); a.settingsChanged.emit()
+        a.dismiss("engine"); a.fixer.left_out(self.spec()["settings"]["output"], *self.stretch()); a.player.pause()
+        self.state, self.st = "waiting", {}; self.poll.start(); self._poll(); a.settingsChanged.emit()
 
     def _launch(self):
         a = self.app
@@ -94,7 +97,9 @@ class Render(QObject):
         if a.old_engine and a.old_engine.p.poll() is None:
             if time.time() - a.unloaded > 20: a.old_engine.close(now=True)
             return
-        s = dict(self.spec(), live="" if not self.dir else "Local\\upscaler_live_" + lock_name(self.dir)[-16:], memory_gb=S.hard_cap(a.gpu["name"], a.gpu["total"], a.limit()), learned=a.learned(), fixes=a.fixer.for_render(self.spec()["settings"]["output"], *self.stretch()))
+        s = dict(self.spec(), live="" if not self.dir else "Local\\upscaler_live_" + lock_name(self.dir)[-16:],
+                 memory_gb=S.hard_cap(a.gpu["name"], a.gpu["total"], a.limit()), learned=a.learned(),
+                 fixes=a.fixer.for_render(self.spec()["settings"]["output"], *self.stretch()))
         from app import Process, write_json
         f = Path(s["file"])                                                  # a source made in the project folder (deinterlaced, gaps filled)
         if not f.exists() and self.dir.name in f.parts:                      # of a folder moved since: the same file in its new place
@@ -117,7 +122,8 @@ class Render(QObject):
         w = self.st.get("work") or self._work() or self.spec().get("work", "")
         self._sweep(w, "*")
         for f in ("render_status.json", "render.json"): (self.dir / f).unlink(missing_ok=True)
-        lo, hi = self.stretch(); self.app.project.pop("render", None); self._unshelve(lo, hi); self.state, self.st = "", {}; self._look(True); self.app.save(); self.changed.emit(); self.app.settingsChanged.emit()
+        lo, hi = self.stretch(); self.app.project.pop("render", None); self._unshelve(lo, hi); self.state, self.st = "", {}
+        self._look(True); self.app.save(); self.changed.emit(); self.app.settingsChanged.emit()
 
     @Slot()
     def seen(self):
@@ -127,8 +133,9 @@ class Render(QObject):
     @Slot()
     def showFile(self):
         import subprocess
-        f = self.spec().get("out")
-        if f and Path(f).exists(): subprocess.Popen(f'explorer /select,"{Path(f)}"')
+        f = Path(self.spec()["out"])
+        if f.exists(): subprocess.Popen(f'explorer /select,"{f}"')
+        else: self.state = ""; self._look(True); self.changed.emit(); self.app.notice("engine", f"{f.name} is no longer in {f.parent}.")
 
     @Slot(str)
     def closing(self, how):
@@ -176,12 +183,15 @@ class Render(QObject):
         self.older = []; self.state, self.parts, self.files = "", [], set(); self.changed.emit()
 
     def _finished(self, fresh):
-        s = self.spec(); new = not s.get("finished"); s["finished"] = self.st.get("finished") or s.get("finished"); s["out"] = new and self.st.get("out") or s["out"]; s["preset"] = self.st.get("preset", "slow")      # (later its name is the fix tool's business)
+        # (later its name is the fix tool's business)
+        s = self.spec(); new = not s.get("finished"); s["finished"] = self.st.get("finished") or s.get("finished")
+        s["out"] = new and self.st.get("out") or s["out"]; s["preset"] = self.st.get("preset", "slow")
         s["work"] = self.st.get("work") or s.get("work")
-        self.state = "" if s.get("seen") else "done"
+        self.state = "" if s.get("seen") or not Path(s["out"]).exists() else "done"      # (moved or deleted since: nothing to show)
         self._look(True)                                                     # first: the parts are being deleted right now
         if new: self.app.fixer.rendered(self.st.get("fixes", []))
-        if fresh and self.st.get("audio") == "none" and self.app.info["audio"]: self.app.notice("sound", "The sound has an unknown format, so the finished video is silent.")
+        if fresh and self.st.get("audio") == "none" and self.app.info["audio"]:
+            self.app.notice("sound", "The sound has an unknown format, so the finished video is silent.")
         if fresh or new: self.app.save()
         if Path(s["out"]).exists(): self._sweep(s["work"], "c_*.mp4"); self._sweep(s["work"], "dense_*")
 
@@ -204,7 +214,7 @@ class Render(QObject):
                 a.settingsChanged.emit()
             elif self.state == "pausing" and time.time() - self.asked > 40 and self.p: self.p.close(now=True)
             for k, t in dict(no_span="SPAN model missing: small faces are only enlarged.", no_pose="The model that finds hidden faces is missing, so some small faces may be missed.").items():
-                if self.st.get("note") == k and not self.spec().get("noted"): self.spec()["noted"] = True; a.notice("note", t)
+                if k in self.st.get("notes", ()) and k not in (L := self.spec().setdefault("notes", [])): L.append(k); a.notice(k, t)
         self._look(self.hold != (self.st.get("stage") == "fixing" and self.busy())); self._want()
         if not self.busy(): self.poll.stop()
         if self.showing() != self.was_live: self.was_live = self.showing(); self.liveChanged.emit()
@@ -219,7 +229,8 @@ class Render(QObject):
     def _look(self, force=False):
         """finished parts and face lists that are new in the render's folder"""
         s = self.spec(); w = s.get("work") or self.st.get("work") if s else None; names = set()
-        if w and self.dir and (self.dir / w).exists(): names = {f.name for f in (self.dir / w).iterdir() if f.name.startswith(("c_", "tilted_", "risky_")) and not f.name.endswith(".tmp")}
+        if w and self.dir and (self.dir / w).exists():
+            names = {f.name for f in (self.dir / w).iterdir() if f.name.startswith(("c_", "tilted_", "risky_")) and not f.name.endswith(".tmp")}
         if names == self.files and not force: return
         old = self.app.project.get("review") if s else None
         self.files = names; done = s.get("finished") and Path(s["out"]).exists()
@@ -233,7 +244,10 @@ class Render(QObject):
         if old and self.parts and done and Path(old["old"]).exists(): self.parts.insert(0, dict(self.parts[0], file=old["old"], label="Earlier video"))
         self.older = []
         for o in self.app.project.get("older", []):
-            if Path(o["out"]).exists(): lo = o.get("start", 0); self.older.append(dict(file=o["out"], first=lo, lo=lo, hi=lo + o["frames"] if o.get("frames") else self.app.info["frames"], fps=[f.numerator, f.denominator], label=o["label"], asked=o["asked"]))
+            if Path(o["out"]).exists():
+                lo = o.get("start", 0)
+                self.older.append(dict(file=o["out"], first=lo, lo=lo, hi=lo + o["frames"] if o.get("frames") else self.app.info["frames"],
+                                       fps=[f.numerator, f.denominator], label=o["label"], asked=o["asked"]))
         self.partsChanged.emit()
 
     def found(self):
@@ -273,7 +287,8 @@ class Render(QObject):
         wait = self.ring.waiting(); fps = self.st.get("fps") or 12.0
         if self.held and (self.app.player.follow(self.held[0], self.held[1]) or time.time() - self.held[2] > 1.0):
             if self.frame < 0: self.frame = self.held[0]; self.liveChanged.emit()
-            self.frame = self.held[0]; self.held = None; self.tick.start(int(1000 / max(5.0, fps * (1 + .12 * (wait - 5))))); return      # the model gives 8 frames at a time: spread them evenly
+            # the model gives 8 frames at a time: spread them evenly
+            self.frame = self.held[0]; self.held = None; self.tick.start(int(1000 / max(5.0, fps * (1 + .12 * (wait - 5))))); return
         self.tick.start(8 if self.held else 25)
 
     @Slot(bool)
@@ -284,7 +299,9 @@ class Render(QObject):
     def _sleep_file(self):
         if not self.dir: return
         f = self.dir / "render_sleep"
-        try: f.unlink(missing_ok=True) if self.app.prefs.get("awake", True) else f.write_text("")
+        try:
+            if self.app.prefs.get("awake", True): f.unlink(missing_ok=True)
+            else: f.write_text("")
         except OSError: pass
 
     @Slot(bool)
@@ -294,23 +311,34 @@ class Render(QObject):
         self._want(); self.changed.emit(); self.liveChanged.emit()
 
     # ============================================================ for the window
-    STAGES = dict(starting="Loading model...", scanning="Getting ready...", heads="Looking for missed faces...", faces="Looking for faces...", fixing="Putting the fixes in...", joining="Putting the video together...", catching_up="Picking up where it stopped...")
+    STAGES = dict(starting="Loading model...", scanning="Getting ready...", heads="Looking for missed faces...",
+                  faces="Looking for faces...", fixing="Putting the fixes in...", joining="Putting the video together...",
+                  catching_up="Picking up where it stopped...")
 
     def _info(self):
         a, s, st = self.app, self.state, self.st
         if not s or not a.info: return dict(state="", percent=0, part=0.0, left="", speed="", text="", liveOn=a.prefs.get("live", True))
-        lo, hi = self.stretch(); total = st.get("total") or hi - lo; have = sum(p["hi"] - p["lo"] for p in self.parts); done = max(have, st.get("done", 0)) if st and s != "paused" else have
-        ahead = self.spec().get("ahead", 0); part = ahead * (1 if done else st.get("prep", 0)) + (1 - ahead) * min(1, done / max(1, total)); stage, fps, text, left = st.get("stage"), st.get("fps") or 0, "", ""
+        lo, hi = self.stretch(); total = st.get("total") or hi - lo; have = sum(p["hi"] - p["lo"] for p in self.parts)
+        done = max(have, st.get("done", 0)) if st and s != "paused" else have
+        ahead = self.spec().get("ahead", 0); part = ahead * (1 if done else st.get("prep", 0)) + (1 - ahead) * min(1, done / max(1, total))
+        stage, fps, text, left = st.get("stage"), st.get("fps") or 0, "", ""
         if s == "waiting": text = a.scan_text() or "Getting ready..."
         elif s == "pausing": text = "Pausing..."
         elif s == "paused": left = "Paused"
         elif s == "done": text = f"Finished: {Path(self.spec()['out']).name}"
         elif stage == "upscaling":
-            opt = st.get("opt"); text = f"Optimizing for your hardware... {opt[0] / opt[1]:.0%}" if opt else "" if fps or self.spec().get("tested") else "Testing this size..."
+            opt = st.get("opt")
+            text = f"Optimizing for your hardware... {opt[0] / opt[1]:.0%}" if opt else "" if fps or self.spec().get("tested") else "Testing this size..."
             if fps: left = S.time_text((total - done) / fps, st.get("fresh", 0) < 500) + " left"
-            elif not text: left = S.time_text((total - done) * a.speed(self.spec()["size"], self.spec()["settings"].get("skip") == "on")[0] / 1000, False) + " left (est.)"
-        else: text = self.STAGES.get(stage, "Getting ready...") + (f" {st.get('joined', 0) / total:.0%}" if stage == "joining" else f" {st['heads']:.0%}" if stage == "heads" and st.get("heads") else "")
-        return dict(state=s, percent=int(part * 100), part=float(part), left=left, speed=f"{fps:.0f} fps" if fps and s == "running" and stage == "upscaling" else "", text=text, liveOn=a.prefs.get("live", True))
+            elif not text:
+                left = S.time_text((total - done) * a.speed(self.spec()["size"], self.spec()["settings"].get("skip") == "on")[0] / 1000,
+                                   False) + " left (est.)"
+        else:
+            text = self.STAGES.get(stage, "Getting ready...") + (f" {st.get('joined', 0) / total:.0%}" if stage == "joining"
+                                                                 else f" {st['heads']:.0%}" if stage == "heads" and st.get("heads") else "")
+        return dict(state=s, percent=int(part * 100), part=float(part), left=left,
+                    speed=f"{fps:.0f} fps" if fps and s == "running" and stage == "upscaling" else "", text=text,
+                    liveOn=a.prefs.get("live", True))
 
     info = Property("QVariantMap", _info, notify=changed)
     locked = Property(bool, lambda s: s.state in ACTIVE + ("paused",), notify=changed)

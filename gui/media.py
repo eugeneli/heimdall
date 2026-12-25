@@ -23,8 +23,8 @@ KEEP = 6                  # frames kept just before an exact seek's target, so s
 
 
 class Index:
-    def __init__(self, t0, tb, fps, frames, pts=None):
-        self.t0, self.tb, self.fps, self.frames, self.pts = t0, Fraction(tb), Fraction(fps), frames, pts
+    def __init__(self, t0, tb, fps, frames):
+        self.t0, self.tb, self.fps, self.frames, self.pts = t0, Fraction(tb), Fraction(fps), frames, None
 
     def pts_of(self, i):
         if self.pts is not None: return int(self.pts[min(max(i, 0), len(self.pts) - 1)])
@@ -46,10 +46,10 @@ class Decoder(QObject):
     ready = Signal()          # something new is in take()
     failed = Signal(str)
 
-    def __init__(self, ahead=8):
+    def __init__(self):
         super().__init__()
-        self.ahead, self.cv, self.out = ahead, threading.Condition(), deque()
-        self.job, self.gen, self.stop, self.busy_s, self.gone = None, 0, False, 0.0, set()
+        self.ahead, self.cv, self.out = 8, threading.Condition(), deque()
+        self.job, self.gen, self.stop, self.gone = None, 0, False, set()
         self.open_, self.pos = OrderedDict(), {}
         self.th = threading.Thread(target=self._run, daemon=True); self.th.start()
 
@@ -124,14 +124,15 @@ class Decoder(QObject):
 
     def _image(self, f, o, size):
         w, h = size
-        g = o[2].reformat(f, width=w, height=h, format="rgba", interpolation=Interpolation.BILINEAR, src_colorspace=deinterlace.matrix(f), threads=1)      # its threads overwrite pixels at the left edge
+        # its threads overwrite pixels at the left edge
+        g = o[2].reformat(f, width=w, height=h, format="rgba", interpolation=Interpolation.BILINEAR, src_colorspace=deinterlace.matrix(f), threads=1)
         p = g.planes[0]; im = QImage(w, h, QImage.Format.Format_RGBA8888_Premultiplied); n = im.bytesPerLine()
         a = np.frombuffer(p, np.uint8).reshape(h, p.line_size); np.frombuffer(im.bits(), np.uint8).reshape(h, n)[:, :w * 4] = a[:, :w * 4]
         return im
 
     def _frames(self, clip, k, gen):
         """decoded (local frame number, frame) from the keyframe before k on; carries on without a seek where it can"""
-        c, v, _ = o = self._container(clip); last = self.pos.get(clip.path)
+        c, v, _ = self._container(clip); last = self.pos.get(clip.path)
         it = None
         if last is not None and last[0] < k <= last[0] + 12: it = last[1]
         if it is None:
@@ -149,7 +150,7 @@ class Decoder(QObject):
         self.ready.emit(); return True
 
     def _seek(self, gen, clip, frame, size, quick):
-        k = frame - clip.first; o = self._container(clip); near, first, t = deque(maxlen=KEEP), quick, time.perf_counter()
+        k = frame - clip.first; o = self._container(clip); near, first = deque(maxlen=KEEP), quick
         for i, f in self._frames(clip, k, gen):
             if first and i < k:
                 first = False; self._emit(gen, clip, i, self._image(f, o, size))
@@ -160,7 +161,6 @@ class Decoder(QObject):
                     self._emit(gen, clip, j, self._image(g, o, size))
                 break
             near.append((i, f))
-        self.busy_s += time.perf_counter() - t
 
     def _play(self, gen, clip, frame, size, last):
         k = frame - clip.first; o = self._container(clip)
@@ -226,7 +226,8 @@ class Sound:
                 for g in rs.resample(f):
                     x = g.to_ndarray().reshape(-1, 2)
                     if not begun:                                   # cut or pad so that sample 0 belongs to time t
-                        at = (float(f.pts * f.time_base) if f.pts is not None else self.t + self.start_time) - self.start_time; d = round((self.t - at) * self.RATE)
+                        at = (float(f.pts * f.time_base) if f.pts is not None else self.t + self.start_time) - self.start_time
+                        d = round((self.t - at) * self.RATE)
                         if d >= len(x): continue
                         x = x[d:] if d > 0 else np.concatenate([np.zeros((min(-d, self.RATE * 600), 2), np.int16), x]); begun = True
                     yield x
@@ -254,7 +255,8 @@ class Sound:
                 x, b = H[k]
                 while used[k] and not x.flags & 1 and not self.stop_.is_set(): time.sleep(.005)       # WHDR_DONE
                 if self.stop_.is_set(): break
-                ctypes.memmove(b, self._loud(y).ctypes.data, len(b))
+                # (a name of its own: .ctypes.data alone doesn't keep the array in memory)
+                y = self._loud(y); ctypes.memmove(b, y.ctypes.data, len(b))
                 W.waveOutWrite(h, ctypes.byref(x), ctypes.sizeof(x)); used[k] = True; k = (k + 1) % self.BLOCKS
                 with self.lock: self.h = h
             while not self.stop_.is_set() and not all(x.flags & 1 for (x, _), u in zip(H, used) if u): time.sleep(.02)
@@ -275,10 +277,9 @@ def probe(path):
         v = c.streams.video[0]; f = next(c.decode(v), None)
         if f is None: raise ValueError("no picture in it can be read")
         sar = v.sample_aspect_ratio or Fraction(1)
-        rate = Fraction(v.average_rate or v.guessed_rate or 25); std = [Fraction(n, d) for n, d in ((24000, 1001), (24, 1), (25, 1), (30000, 1001), (30, 1), (50, 1), (60000, 1001), (60, 1))]
-        best = min(std, key=lambda r: abs(r - rate)); fps = best if abs(best - rate) < 0.01 else rate      # as recavsr_util.snap_fps
+        rate = Fraction(v.average_rate or v.guessed_rate or 25)
+        best = min(deinterlace.STD, key=lambda r: abs(r - rate)); fps = best if abs(best - rate) < 0.01 else rate      # as recavsr_util.snap_fps
         tb = v.time_base; start = f.pts or 0
         dur = float(v.duration * tb) if v.duration else float(c.duration or 0) / av.time_base
         return dict(raw_w=v.width, raw_h=v.height, w=int(round(v.width * float(sar) / 2)) * 2, h=v.height // 2 * 2, fps=fps, tb=tb, t0=start,
-                    frames=max(1, v.frames or round(dur * float(fps))), audio=bool(c.streams.audio), turned=int(getattr(f, "rotation", 0) or 0) % 360, hdr=int(v.codec_context.color_trc or 0) in (16, 18), codec=v.codec_context.name, pix_fmt=v.codec_context.pix_fmt,
-                    field=str(getattr(v.codec_context, "field_order", "") or ""))
+                    frames=max(1, v.frames or round(dur * float(fps))), audio=bool(c.streams.audio), turned=int(getattr(f, "rotation", 0) or 0) % 360, hdr=int(v.codec_context.color_trc or 0) in (16, 18))

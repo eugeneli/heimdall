@@ -338,10 +338,10 @@ def realism_pre(f, s_u8, lr, out, clip, halo, anchor, kr, kb, BY=8, BX=32):
     return out
 
 
-def grain_yuv(o, d, noise, out, sigma, kr, kb, hi_bits, BY=8, BX=32):
+def grain_yuv(o, d, noise, out, sigma, kr, kb, BY=8, BX=32):
     """--mc-lock: o (H,W,3) fp16 RGB, d (H,W) fp32 luma change (0..1 units) -> grain -> out (1.5H, W) I420."""
     H, W, _ = o.shape
-    m = 4.0 if hi_bits else 1.0
+    m = 4.0                              # 10 bit
     grid = (triton.cdiv(W // 2, BX), triton.cdiv(H // 2, BY))
     _grain_yuv_kernel[grid](o, d, noise, out, H, W, 4 * sigma, kr, 1 - kr - kb, kb, 2 * (1 - kb), 2 * (1 - kr),
                             219 * m, 16 * m, 224 * m, 128 * m, BY, BX, num_warps=4, **KW)
@@ -356,14 +356,14 @@ def lr_minmax(lr, BQ=256):
     return mm
 
 
-def realism_yuv(f, s_u8, lr, noise, out, clip, halo, anchor, sigma, kr, kb, hi_bits, BY=8, BX=32):
-    """f (H,W,3) u8, s_u8 (3,H,W) u8, lr (h,w,3) u8, noise (H,W) fp32 -> out (1.5H, W) I420 planes (uint16 10-bit codes
-    if hi_bits else uint8); adds the number of halo-clamped channel values to `clip`."""
+def realism_yuv(f, s_u8, lr, noise, out, clip, halo, anchor, sigma, kr, kb, BY=8, BX=32):
+    """f (H,W,3) u8, s_u8 (3,H,W) u8, lr (h,w,3) u8, noise (H,W) fp32 -> out (1.5H, W) I420 planes (uint16 10-bit
+    codes); adds the number of halo-clamped channel values to `clip`."""
     H, W, _ = f.shape
     h, w, _ = lr.shape
     assert f.is_contiguous() and s_u8.is_contiguous() and lr.is_contiguous() and noise.is_contiguous() and out.is_contiguous()
     mm = lr_minmax(lr)
-    m = 4.0 if hi_bits else 1.0
+    m = 4.0                              # 10 bit
     kg = 1 - kr - kb
     grid = (triton.cdiv(W // 2, BX), triton.cdiv(H // 2, BY))
     _real_yuv_kernel[grid](f, s_u8, mm, noise, out, clip, H, W, h, w, h / H, w / W, halo, anchor, 4 * sigma,
@@ -472,8 +472,8 @@ def _lzf_v_kernel(T, ST, WT, OUT, h, H, W, K: tl.constexpr, BY: tl.constexpr, BX
 
 
 def lanczos_f32(x, mh, mw, BY=8, BX=128):
-    """(n,c,h,w) float -> (n,c,H,W) fp32 = mh @ (x @ mw^T) on the bands only (Runtime.resize without the dense GEMMs:
-    ~6 taps instead of 828/1472; same weights, fp32 sums in another order)."""
+    """(n,c,h,w) float -> (n,c,H,W) fp32 = mh @ (x @ mw^T) on the bands only (~6 taps instead of
+    whole 828/1472 matrices)."""
     n, c, h, w = x.shape
     H, W = mh.shape[0], mw.shape[0]
     sw, ww, kw_ = band(mw)

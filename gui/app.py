@@ -8,6 +8,7 @@ from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 
 import media, sizing as S
 from fix import Fixer
+from live import file_count, read_json
 from player import Player
 from render import Render
 
@@ -15,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get("UPSCALER_DATA_DIR") or Path(os.environ.get("LOCALAPPDATA", str(ROOT))) / "Upscaler")
 HIDDEN, LOW = 0x08000000, 0x00004000          # no console window; below normal priority
 IDLE_UNLOAD_S = 300
-PYTHON = str(Path(sys.executable).with_name("python.exe")) if Path(sys.executable).name.lower() == "pythonw.exe" else sys.executable    # helpers: a hidden console
+# helpers: a hidden console
+PYTHON = str(Path(sys.executable).with_name("python.exe")) if Path(sys.executable).name.lower() == "pythonw.exe" else sys.executable
 VIDEO = "*.mp4 *.mkv *.avi *.mov *.m4v *.wmv *.mpg *.mpeg *.ts *.m2ts *.webm *.vob *.flv *.3gp".split()
 
 
@@ -28,11 +30,6 @@ def write_json(path, d):
         except PermissionError:                                              # a virus scanner or a backup is looking at it
             if k == 19: raise
             time.sleep(.02)
-
-
-def read_json(path, default):
-    try: return json.loads(Path(path).read_text(encoding="utf8"))
-    except (OSError, ValueError): return default
 
 
 def time_label(sec, whole=False):
@@ -56,7 +53,8 @@ def cards():
             h = ctypes.c_void_p()
             if N.nvmlDeviceGetHandleByIndex_v2(i, ctypes.byref(h)): continue
             b, u = ctypes.create_string_buffer(96), ctypes.create_string_buffer(96); N.nvmlDeviceGetName(h, b, 96); N.nvmlDeviceGetUUID(h, u, 96)
-            m = (ctypes.c_ulonglong * 3)(); N.nvmlDeviceGetMemoryInfo(h, m); c = (ctypes.c_int * 2)(); N.nvmlDeviceGetCudaComputeCapability(h, ctypes.byref(c, 0), ctypes.byref(c, 4))
+            m = (ctypes.c_ulonglong * 3)(); N.nvmlDeviceGetMemoryInfo(h, m); c = (ctypes.c_int * 2)()
+            N.nvmlDeviceGetCudaComputeCapability(h, ctypes.byref(c, 0), ctypes.byref(c, 4))
             L.append(dict(name=b.value.decode(), total=m[0] / S.GB, free=m[1] / S.GB, uuid=u.value.decode(), cc=tuple(c)))
         N.nvmlShutdown()
     except (OSError, AttributeError): pass
@@ -149,11 +147,9 @@ def kernel_state():
     return h.hexdigest()[:16]
 
 
-def kernel_files(): return sum(len(f) for _, _, f in os.walk(KERNELS))
-
-
 # ============================================================================================== settings
-AUTO = dict(small_faces="span", detail="light", grain="auto", steady="auto", skip="off", format="x264", crf=14, tilted="on", face_limit=[52, 60], match=0.85, deblock=True)
+AUTO = dict(small_faces="span", detail="light", grain="auto", steady="auto", skip="off", format="x264", crf=14, tilted="on",
+            face_limit=[52, 60], match=0.85, deblock=True)
 HELP = {
     "ai_size": ("Model size", "The size the model works at. A larger size gives more detail but renders more slowly. The suggested size is the largest that fits the memory limit."),
     "output": ("Output size", "The size of the finished video."),
@@ -186,23 +182,27 @@ CHOICES = {
 }
 BITS = {"x264": 0.30, "av1": 0.20}            # per pixel at the best quality: twice what test clips needed
 CRF = {"x264": ([14, 16, 18, 20], 14), "av1": ([16, 20, 24, 28], 16)}
-PREVIEW_KEYS = ("small_faces", "detail", "grain", "steady", "skip", "tilted", "face_limit", "match", "deblock")      # besides the sizes: what changes a preview's picture
+# besides the sizes: what changes a preview's picture
+PREVIEW_KEYS = ("small_faces", "detail", "grain", "steady", "skip", "tilted", "face_limit", "match", "deblock")
 
 
 class App(QObject):
     changed = Signal(); settingsChanged = Signal(); previewsChanged = Signal(); jobChanged = Signal(); thumbsChanged = Signal()
-    engineChanged = Signal(); noticesChanged = Signal(); buildChanged = Signal(); spotsChanged = Signal(); keysChanged = Signal(); hereChanged = Signal(); thumbReady = Signal(int, int)
+    engineChanged = Signal(); noticesChanged = Signal(); buildChanged = Signal(); spotsChanged = Signal(); keysChanged = Signal()
+    hereChanged = Signal(); thumbReady = Signal(int, int)
     THUMBS = 14
 
     def __init__(self):
         super().__init__(); DATA.mkdir(parents=True, exist_ok=True)
-        self.data, self.old_engine, self.faces, self.scanned, self.scan_failed, self.scan_part, self.spots, self.jump = DATA, None, [], False, False, None, [], False
+        self.data, self.old_engine = DATA, None
+        self.faces, self.scanned, self.scan_failed, self.scan_part, self.spots, self.clock_jump = [], False, False, None, [], False
         self.player = Player(); self.player.frameChanged.connect(self._moved)
         self.player.failed.connect(lambda t: self.notice("read", "This part of the video can't be shown. " + t))
         self.path = self.src = self.info = self.dir = self.index = self.cuts = self.scan = self.engine = self.job = None
         self.mode, self.kind, self.cut_part = "off", {}, 0                # how the open video is deinterlaced; what is known about that
         self.project, self.notices, self.thumbs, self.clips, self.serial, self.loaded = {}, {}, {}, {}, 0, False
-        self._sizes = None, []; self.learned_all = read_json(DATA / "measurements.json", {}); self.gpu = read_gpu(); self.prefs = read_json(DATA / "app.json", {})
+        self._sizes = None, []; self.learned_all = read_json(DATA / "measurements.json", {}); self.gpu = read_gpu()
+        self.prefs = read_json(DATA / "app.json", {})
         if isinstance(self.prefs.get("volume"), (int, float)): self.player._volume = min(1.0, max(.01, self.prefs["volume"]))
         self.player.mutedChanged.connect(lambda: (self.prefs.update(volume=round(self.player._volume, 3)), self.save_timer.start()))
         self.over = False; self._delete_rest()
@@ -210,7 +210,8 @@ class App(QObject):
         self.unload_timer.timeout.connect(self.unload)
         self.save_timer = QTimer(self); self.save_timer.setSingleShot(True); self.save_timer.setInterval(1500); self.save_timer.timeout.connect(self.save)
         self.thumbReady.connect(self._thumb); self.spotsChanged.connect(self.hereChanged); self.unloaded = 0.0
-        self.spot_timer = QTimer(self); self.spot_timer.setSingleShot(True); self.spot_timer.setInterval(700); self.spot_timer.timeout.connect(lambda: self.info and self._find_spots())
+        self.spot_timer = QTimer(self); self.spot_timer.setSingleShot(True); self.spot_timer.setInterval(700)
+        self.spot_timer.timeout.connect(lambda: self.info and self._find_spots())
         self.build, self.build_skip, self.kernel_state = None, set(), None      # the build in progress; sizes not to try again today
 
         def state(): self.kernel_state = kernel_state()                       # (half a second: not in the window's thread)
@@ -223,7 +224,8 @@ class App(QObject):
 
     isOpen = Property(bool, lambda s: s.info is not None, notify=changed)
     fileName = Property(str, lambda s: Path(s.path).name if s.info else "", notify=changed)
-    fileInfo = Property(str, lambda s: f"{s.info['w']}x{s.info['h']}, {float(s.info['fps']):.4g} fps, {length_label(s._seconds())}" if s.info else "", notify=changed)
+    fileInfo = Property(str, lambda s: f"{s.info['w']}x{s.info['h']}, {float(s.info['fps']):.4g} fps, {length_label(s._seconds())}"
+                        if s.info else "", notify=changed)
     aspect = Property(float, lambda s: s.info["w"] / s.info["h"] if s.info else 4 / 3, notify=changed)
     total = Property(int, lambda s: s.info["frames"] if s.info else 0, notify=changed)
     hasAudio = Property(bool, lambda s: bool(s.info and s.info["audio"]), notify=changed)
@@ -252,7 +254,8 @@ class App(QObject):
             _fields_ = [("size", D), ("owner", P), ("inst", P), ("filter", P), ("cf", P), ("ncf", D), ("fi", D), ("file", P), ("nfile", D), ("ft", P), ("nft", D),
                         ("dir", W), ("title", W), ("flags", D), ("off", wintypes.WORD), ("ext", wintypes.WORD), ("defext", W), ("cust", P), ("hook", P),
                         ("tmpl", W), ("r1", P), ("r2", D), ("fx", D)]
-        buf = ctypes.create_unicode_buffer(str(save.name) if save else "", 4096); flt = ctypes.create_unicode_buffer("MP4 video\0*.mp4\0\0" if save else "Videos\0" + ";".join(VIDEO) + "\0All files\0*.*\0\0")
+        buf = ctypes.create_unicode_buffer(str(save.name) if save else "", 4096)
+        flt = ctypes.create_unicode_buffer("MP4 video\0*.mp4\0\0" if save else "Videos\0" + ";".join(VIDEO) + "\0All files\0*.*\0\0")
         o = OFN(); o.size = ctypes.sizeof(o); o.owner = int(window.winId()); o.filter = ctypes.addressof(flt); o.file = ctypes.addressof(buf); o.nfile = 4096
         o.title = title; o.flags = 0x80000 | 0x800 | 0x8 | 0x4 | (0 if save else 0x1000)      # explorer style, path (and file) must exist, keep the folder
         if save: o.dir = str(save.parent); o.defext = "mp4"
@@ -272,22 +275,28 @@ class App(QObject):
         d = self.project_dir(path); k = read_json(d / "source.json", {}); mode = k.get("deinterlace") or ("double" if (k.get("share") or 0) > .5 else "off")
         fill = k.get("grid") if k.get("fill") else None
         if mode == "off" and not fill: return d, path, mode
-        f = d / (("filled" if mode == "off" else f"fields_{mode}") + ("_filled" if fill and mode != "off" else "")); return f, deinterlace.make(f / "source.dei", path, mode, k.get("order", "tff"), fill), mode
+        f = d / (("filled" if mode == "off" else f"fields_{mode}") + ("_filled" if fill and mode != "off" else ""))
+        return f, deinterlace.make(f / "source.dei", path, mode, k.get("order", "tff"), fill), mode
 
     def _fields(self, **k):
         """remember something about the open video's fields"""
-        d = self.project_dir(self.path); d.mkdir(parents=True, exist_ok=True); self.kind = {**read_json(d / "source.json", {}), **k}; self.kind = {a: b for a, b in self.kind.items() if b is not None}; write_json(d / "source.json", self.kind)
+        d = self.project_dir(self.path); d.mkdir(parents=True, exist_ok=True); self.kind = {**read_json(d / "source.json", {}), **k}
+        self.kind = {a: b for a, b in self.kind.items() if b is not None}; write_json(d / "source.json", self.kind)
 
     def _gap_text(self):
         if self.kind.get("fields") and not self.kind.get("holes") and not self.kind.get("damaged"): return ""
         if self.kind.get("even"): return f"Uneven frame rate: evened out to {float(Fraction(self.kind['grid']['fps'])):.4g} fps."
-        n = self.kind.get("holes") or 0; return (f"{n} missing frame{'s' * (n != 1)}" + " and " * bool(self.kind.get("damaged")) if n else "") + (("damaged" if n else "Damaged") + " frames" if self.kind.get("damaged") else "") + ": the one before is shown there, so the sound stays in sync."
+        n = self.kind.get("holes") or 0
+        return (f"{n} missing frame{'s' * (n != 1)}" + " and " * bool(self.kind.get("damaged")) if n
+                else "") + (("damaged" if n else "Damaged") + " frames" if self.kind.get("damaged")
+                            else "") + ": the one before is shown there, so the sound stays in sync."
 
     def _again(self, text=None):
         """the open video once more, with another way of deinterlacing, at the same place and with the same settings"""
         t, st, was, vol = self.player.target / float(self.info["fps"]), dict(self.project["settings"]), self.src, self.path; self.open(self.path)
         if self.src != was and self.path == vol:
-            if not self.project["settings"] and not self.project["previews"] and not self.project.get("render"): self.project["settings"] = st; self._settings_moved()
+            if not self.project["settings"] and not self.project["previews"] and not self.project.get("render"):
+                self.project["settings"] = st; self._settings_moved()
             self.player.goto(round(t * float(self.info["fps"])))
         if text: self.notice("interlaced", text)
 
@@ -303,16 +312,21 @@ class App(QObject):
         if self.fixer.p: self.notice("engine", "Fixes are being put into the video. Wait for it before you open another one."); return
         if self.fixer.swapping: self.notice("engine", "The video is being replaced. Try again in a moment."); return
         self.close_video(); self.notices.clear()
-        self.path, self.src, self.mode, self.info, self.dir = path, src, mode, info, d; self.kind = read_json(self.project_dir(path) / "source.json", {}); self.dir.mkdir(parents=True, exist_ok=True)
+        self.path, self.src, self.mode, self.info, self.dir = path, src, mode, info, d
+        self.kind = read_json(self.project_dir(path) / "source.json", {}); self.dir.mkdir(parents=True, exist_ok=True)
         f = self.dir / "project.json"; p = self.project = read_json(f, None); whole = p is not None
         if not whole and f.exists(): os.replace(f, f.with_name("project_damaged.json"))
         p = self.project = p or {}
         p.setdefault("version", 1); p.setdefault("settings", {}); p["source"] = dict(path=path, size=st.st_size, mtime_ns=st.st_mtime_ns)
         p["previews"] = [x for x in p.get("previews", []) if (self.dir / x["file"]).exists()]
-        if not (d / "project_damaged.json").exists(): self._tidy() if whole else None
+        if not (d / "project_damaged.json").exists():
+            if whole: self._tidy()
         elif not whole:                                                      # the files of the damaged project stay, so new ones need other names
-            for k, L in (("count", d.glob("preview_*.mp4*")), ("fix_count", d.glob("fixes/fix_*"))): p[k] = max((int(x.name[-4:] if k == "fix_count" else x.name[8:12]) for x in L), default=0)
-        self.index = media.Index(info["t0"], info["tb"], info["fps"], info["frames"]); self.clip = media.Clip(src, self.index); self.cuts, self.clips = None, {}; self.faces, self.scanned, self.scan_failed, self.scan_part, self.cut_part, self.jump = [], False, False, None, 0, False
+            for k, L in (("count", d.glob("preview_*.mp4*")), ("fix_count", d.glob("fixes/fix_*"))):
+                p[k] = max((int(x.name[-4:] if k == "fix_count" else x.name[8:12]) for x in L), default=0)
+        self.index = media.Index(info["t0"], info["tb"], info["fps"], info["frames"]); self.clip = media.Clip(src, self.index)
+        self.cuts, self.clips = None, {}
+        self.faces, self.scanned, self.scan_failed, self.scan_part, self.cut_part, self.clock_jump = [], False, False, None, 0, False
         self.player.open(path, info, self.clip); self.player.right.clip_at = self._preview_clip
         self.gpu = read_gpu(); t = S.card_status(self.gpu["name"], self.gpu["total"])[1]
         if t: self.notices["card"] = t
@@ -325,16 +339,12 @@ class App(QObject):
         self.player.goto(min(p.get("position", 0), info["frames"] - 1)); self._make_thumbs()
         self.build_timer.start(2000)
 
-    @staticmethod
-    def read(f): return read_json(f, None)
-
     def _used(self):
         """is there work that belongs to the frame numbers of today?"""
         p = self.project; return bool(any(p.get(k) for k in ("previews", "fixes", "compared", "to_fix", "render")) or self.job or self.fixer.state)
 
     def _tidy(self):
         """what a crash or a cancelled job left in this project's folder"""
-        import shutil
         p = self.project; keep = {x["file"] for x in p["previews"]}; ids = {x["id"] for x in p.get("fixes", []) + p.get("compared", [])}
         for f in self.dir.glob("preview_*.mp4*"):
             if f.name not in keep: self._gone(f.unlink)
@@ -362,7 +372,8 @@ class App(QObject):
             if not p: continue
             import render
             if render.alive(d): return None
-            r = p.get("render"); N[0] += sum(not x.get("fix") for x in p.get("previews", [])); N[1] += len(p.get("fixes", [])); N[2] += len(p.get("to_fix", [])); N[3] += bool(r and not r.get("finished"))
+            r = p.get("render"); N[0] += sum(not x.get("fix") for x in p.get("previews", [])); N[1] += len(p.get("fixes", []))
+            N[2] += len(p.get("to_fix", [])); N[3] += bool(r and not r.get("finished"))
         return (top, N) if any(N) else None
 
     @Slot(result=str)
@@ -374,13 +385,16 @@ class App(QObject):
         for f in w[0].rglob("*"):
             try: size += f.stat().st_size if f.is_file() else 0
             except OSError: pass
-        a, b, c, d = w[1]; T = [f"{n} {x}{e * (n != 1)}" for n, x, e in ((a, "preview", "s"), (b, "fix", "es"), (c, "mark", "s")) if n] + ["an unfinished render"] * bool(d)
+        a, b, c, d = w[1]
+        T = [f"{n} {x}{e * (n != 1)}" for n, x, e in ((a, "preview", "s"), (b, "fix", "es"), (c, "mark", "s"))
+             if n] + ["an unfinished render"] * bool(d)
         return ", ".join(T) + (f" ({size / 2 ** 30:.1f} GB)" if size > 2 ** 29 else f" ({max(1, size / 2 ** 20):.0f} MB)") + "."
 
     @Slot()
     def quit(self, delete=False):
         if self.over: return
-        self.over = True; w = self._work() if delete else None; self.build_timer.stop(); self.close_video(); self.unload(); self.build_timer.stop(); self.player.shutdown()
+        self.over = True; w = self._work() if delete else None; self.build_timer.stop(); self.close_video(); self.unload()
+        self.build_timer.stop(); self.player.shutdown()
         if w: self._delete_work(w[0])
 
     @Slot()
@@ -388,7 +402,9 @@ class App(QObject):
 
     def _delete_work(self, top):
         import gc
-        self.save_timer.stop(); self.info = None; self.index.pts = None; self.index = self.clip = None; self.clips = {}; self.prefs.pop("last_video", None); gc.collect()      # (a mapped file can't be deleted)
+        # (a mapped file can't be deleted)
+        self.save_timer.stop(); self.info = None; self.index.pts = None; self.index = self.clip = None; self.clips = {}
+        self.prefs.pop("last_video", None); gc.collect()
         if self.old_engine:
             try: self.old_engine.p.wait(8)
             except subprocess.TimeoutExpired: pass
@@ -415,10 +431,13 @@ class App(QObject):
 
     def save(self):
         try:
-            if self.info: self.prefs["last_video"] = self.path; self.project["position"] = self.player.target; write_json(self.dir / "project.json", self.project)
+            if self.info:
+                self.prefs["last_video"] = self.path; self.project["position"] = self.player.target
+                write_json(self.dir / "project.json", self.project)
             write_json(DATA / "app.json", self.prefs)
         except OSError as e: self.notice("save", f"The project can't be saved ({e.strerror}). Check the free space on {DATA.drive or 'the disk'}.")
-        else: self.dismiss("save") if "save" in self.notices else None
+        else:
+            if "save" in self.notices: self.dismiss("save")
 
     # ---- the background look at the file
     def _scanned(self, p, m):
@@ -436,7 +455,9 @@ class App(QObject):
             used = self._used(); gaps, even, two = self.kind.get("holes"), self.kind.get("even"), self.kind.get("fields")
             if (gaps or even or two) and self.kind.get("grid"):
                 if used:
-                    if gaps or even: self.notice("timing", "Uneven frame rate: the finished video will drift away from its sound." if even else f"{gaps} frames are missing in this video, so the finished one will run ahead of the sound.")
+                    if gaps or even:
+                        self.notice("timing", "Uneven frame rate: the finished video will drift away from its sound." if even
+                                    else f"{gaps} frames are missing in this video, so the finished one will run ahead of the sound.")
                 else:
                     self._fields(fill=True)
                     if self._gap_text(): self.notice("timing", self._gap_text())
@@ -444,32 +465,47 @@ class App(QObject):
             if x > .5 and not own:
                 if used:
                     self._fields(deinterlace="off"); own = "off"               # work that is there already stays as it is
-                else: QTimer.singleShot(0, lambda p=self.path: self.path == p and self.src == p and self._again(f"Interlaced video: deinterlaced to {2 * float(Fraction(self.kind['grid']['fps']) if self.kind.get('fill') else self.info['fps']):.4g} fps. Change it in Settings."))
+                else:
+                    def again(p=self.path):
+                        if self.path != p or self.src != p: return
+                        fps = 2 * float(Fraction(self.kind["grid"]["fps"]) if self.kind.get("fill") else self.info["fps"])
+                        self._again(f"Interlaced video: deinterlaced to {fps:.4g} fps. Change it in Settings.")
+                    QTimer.singleShot(0, again)
             if own == "off" and x > .5: self.notice("interlaced", "Interlaced video: moving edges will look like combs. Turn on Deinterlacing in Settings.")
-            elif .2 < x <= .5 and not own: self.notice("interlaced", "Parts look interlaced. If moving edges look like combs, turn on Deinterlacing in Settings.")
+            elif .2 < x <= .5 and not own:
+                self.notice("interlaced", "Parts look interlaced. If moving edges look like combs, turn on Deinterlacing in Settings.")
         elif e == "jump":
-            self.jump = self.scan_failed = True; self.settingsChanged.emit()
+            self.clock_jump = self.scan_failed = True; self.settingsChanged.emit()
             self.notice("scan", f"The times in this video jump at {time_label(m['at'])}, probably where two recordings were joined. It can't be upscaled like this. Open the original recordings instead.")
         elif e == "scanning": self.cut_part = m["part"]
         elif e == "cuts": self.cuts = m["cuts"]
-        elif e == "faces": self.faces += m["faces"]; self.scan_part = m["done"] / max(1, m["total"]); self.spot_timer.isActive() or self.spot_timer.start()
+        elif e == "faces": 
+            self.faces += m["faces"]; self.scan_part = m["done"] / max(1, m["total"])
+            if not self.spot_timer.isActive(): self.spot_timer.start()
         elif e == "scanned": self.scanned = True; self._find_spots()
         elif e == "failed" and m.get("faces"):
-            self.scan_failed = True; self.notice("scan", "Windows' face detection didn't work, so this video can't be rendered. Details are in analyse.log. On Windows N, install the Media Feature Pack.")
+            self.scan_failed = True
+            self.notice("scan", "Windows' face detection didn't work, so this video can't be rendered. Details are in analyse.log. On Windows N, install the Media Feature Pack.")
         elif e == "failed" and self.kind.get("grid") and not self.kind.get("fill") and self._used():
-            self.scan_failed = True; self.notice("scan", "Part of this video may be damaged. Previews still work where it can be read. To render it, close Heimdall, choose Delete work and open the video again.")
+            self.scan_failed = True
+            self.notice("scan", "Part of this video may be damaged. Previews still work where it can be read. To render it, close Heimdall, choose Delete work and open the video again.")
         elif e == "failed" and self.kind.get("grid") and not self.kind.get("fill"):
             self._fields(fill=True, damaged=True); QTimer.singleShot(0, lambda p=self.src: self.src == p and self._again())
-        elif e == "failed" or e == "ended" and not self.scanned and not self.scan_failed: self.scan_failed = True; self.notice("scan", "Part of this video couldn't be analysed, so it may be damaged. Previews still work where it can be read.")
+        elif e == "failed" or e == "ended" and not self.scanned and not self.scan_failed:
+            self.scan_failed = True
+            self.notice("scan", "Part of this video couldn't be analysed, so it may be damaged. Previews still work where it can be read.")
 
     def scan_text(self):
-        return "" if self.scanned else "Looking for scene changes..." + (f" {self.cut_part:.0%}" if self.cut_part else "") if self.scan_part is None else f"Looking for faces... {self.scan_part:.0%}"
+        if self.scanned: return ""
+        if self.scan_part is not None: return f"Looking for faces... {self.scan_part:.0%}"
+        return "Looking for scene changes..." + (f" {self.cut_part:.0%}" if self.cut_part else "")
 
     # ---- spots to check
     def _find_spots(self):
         """from the first look at the file, then from the render's own closer look, plus the user's marks"""
         import bisect
-        out, n = [], self.info["frames"]; E = [0] + [c for c in self.cuts or [] if 0 < c < n] + [n]; hi = self.value("face_limit")[1]; G = {}; R = self.render.found()
+        out, n = [], self.info["frames"]; E = [0] + [c for c in self.cuts or [] if 0 < c < n] + [n]; hi = self.value("face_limit")[1]
+        G = {}; R = self.render.found()
         for f, px, tilt, votes in self.faces:
             k = bisect.bisect_right(E, f) - 1; kind = "Small face" if px < hi else "Tilted face" if tilt is not None and abs(tilt) >= 35 and px <= 210 else None
             if kind and 0 <= k < len(E) - 1: G.setdefault((k, kind), []).append((f, votes))
@@ -514,7 +550,8 @@ class App(QObject):
         f, L = self.player.target, self.project.setdefault("to_fix", []); near = [x for x in L if abs(x - f) < float(self.info["fps"])]
         self.project["to_fix"] = sorted([x for x in L if x not in near] + ([] if near else [f])); self.save(); self._find_spots(); self.spotsChanged.emit()
 
-    marked = Property(bool, lambda s: bool(s.info) and any(abs(x - s.player.target) < float(s.info["fps"]) for x in s.project.get("to_fix", [])), notify=hereChanged)
+    marked = Property(bool, lambda s: bool(s.info) and any(abs(x - s.player.target) < float(s.info["fps"])
+                                                           for x in s.project.get("to_fix", [])), notify=hereChanged)
 
     # ---- thumbnails: a few small pictures, kept on disk
     thumbCount = Property(int, lambda s: s.THUMBS, constant=True)
@@ -534,7 +571,8 @@ class App(QObject):
                     if not f.exists():
                         c = c or av.open(clip.path); v = c.streams.video[0]
                         t = clip.index.pts_of(int(total * (i + .5) / n)); g = next(deinterlace.frames_at(c, v, t, t))
-                        h = 108; w = round(h * ar / 4) * 4; a = g.reformat(width=w, height=h, format="rgb24", src_colorspace=deinterlace.matrix(g)).to_ndarray().tobytes()
+                        h = 108; w = round(h * ar / 4) * 4
+                        a = g.reformat(width=w, height=h, format="rgb24", src_colorspace=deinterlace.matrix(g)).to_ndarray().tobytes()
                         QImage(a, w, h, w * 3, QImage.Format.Format_RGB888).save(str(f), "JPG", 88)
                     if self.serial != serial: return
                     self.thumbReady.emit(serial, i)
@@ -559,7 +597,8 @@ class App(QObject):
     # ============================================================ settings
     def _tape(self): return self.mode != "off" or (self.kind.get("share") or 0) > .2
     basicKeys = Property("QStringList", lambda s: ["ai_size", "output"] + ["deinterlace"] * s._tape() + ["small_faces", "detail", "grain", "steady", "skip"], notify=keysChanged)
-    advancedKeys = Property("QStringList", lambda s: ["format", "crf", "tilted", "face_limit", "match", "deblock"] + ["deinterlace"] * (not s._tape()), notify=keysChanged)
+    advancedKeys = Property("QStringList", lambda s: ["format", "crf", "tilted", "face_limit", "match",
+                                                      "deblock"] + ["deinterlace"] * (not s._tape()), notify=keysChanged)
 
     def source(self): return (self.info["w"], self.info["h"]) if self.info else None
 
@@ -581,7 +620,8 @@ class App(QObject):
     @Slot(float)
     def setLimit(self, gb):
         if self.render.busy(): return
-        lo, hi = S.limit_range(self.gpu["total"]); gb = min(hi, max(lo, round(gb, 1))); own = self.prefs.setdefault("limit_gb", {}); d = S.default_limit(self.gpu["name"], self.gpu["total"])
+        lo, hi = S.limit_range(self.gpu["total"]); gb = min(hi, max(lo, round(gb, 1))); own = self.prefs.setdefault("limit_gb", {})
+        d = S.default_limit(self.gpu["name"], self.gpu["total"])
         if abs(gb - d) < 0.15: gb = d
         if gb == self.limit(): return
         if gb == d: own.pop(self.gpu["name"], None)
@@ -590,7 +630,8 @@ class App(QObject):
 
     def _limit_info(self):
         if not self.gpu["total"]: return dict(ok=False)
-        lo, hi = S.limit_range(self.gpu["total"]); d, v = S.default_limit(self.gpu["name"], self.gpu["total"]), self.limit(); e = self.value("ai_size") if self.info else None
+        lo, hi = S.limit_range(self.gpu["total"]); d, v = S.default_limit(self.gpu["name"], self.gpu["total"]), self.limit()
+        e = self.value("ai_size") if self.info else None
         return dict(ok=hi > lo, low=lo, high=hi, start=d, value=v, total=self.gpu["total"], need=self.peak(e) if e else 0.0, changed=v != d, over=v > d,
                     text=f"{v:.1f} GB" + (" (suggested)" if v == d else ""))
     limitInfo = Property("QVariantMap", _limit_info, notify=settingsChanged)
@@ -615,12 +656,15 @@ class App(QObject):
             for o in self.sizes():
                 t = f"{o['w']}x{o['h']}"
                 if o["suggested"]: t += " (suggested)"
-                elif not o["fits"]: t += " (over your limit)" if o["peak_gb"] <= S.limit_range(self.gpu["total"])[1] else f" (needs {o['needs']} GB)" if o["needs"] else " (too large)"
+                elif not o["fits"]:
+                    t += " (over your limit)" if o["peak_gb"] <= S.limit_range(self.gpu["total"])[1] else f" (needs {o['needs']} GB)" if o["needs"] else " (too large)"
                 elif o["low_scale"]: t += " (may look rough)"
                 out.append(([o["w"], o["h"]], t, o["fits"]))
             return out
         if key == "output": return [(x, f"{x[0]}x{x[1]}", True) for x in self.outputs()]
-        if key == "deinterlace": f = float(self.info["fps"]) / (2 if self.mode == "double" else 1); return [("double", f"Full motion, {2 * f:.4g} fps", True), ("same", f"Normal, {f:.4g} fps", True), ("off", "Off", True)]
+        if key == "deinterlace":
+            f = float(self.info["fps"]) / (2 if self.mode == "double" else 1)
+            return [("double", f"Full motion, {2 * f:.4g} fps", True), ("same", f"Normal, {f:.4g} fps", True), ("off", "Off", True)]
         if key == "crf": L, d = CRF[self.value("format")]; return [(c, f"{c} (suggested)" if c == d else str(c), True) for c in L]
         return [(v, t, True) for v, t in CHOICES[key]]
 
@@ -648,7 +692,8 @@ class App(QObject):
 
     def _deinterlace(self, mode):
         if mode == self.mode: return True
-        if self.job or self.fixer.state or self.fixer.p or self.project.get("review"): self.notice("engine", "Finish or cancel what is going on first."); return False
+        if self.job or self.fixer.state or self.fixer.p or self.project.get("review"):
+            self.notice("engine", "Finish or cancel what is going on first."); return False
         self._fields(deinterlace=None if mode == self._auto_fields() else mode); self._again(); return True
 
     @Slot()
@@ -658,8 +703,12 @@ class App(QObject):
         self.project["settings"] = {}; self.prefs.get("limit_gb", {}).pop(self.gpu["name"], None); self._settings_moved()
 
     def _check_size(self):
-        t = S.too_large(*self.source(), self.limit(), self.skips(), S.limit_range(self.gpu["total"])[1]) if self.info and S.card_status(self.gpu["name"], self.gpu["total"])[0] in ("ok", "untested") else None
-        if t != self.notices.get("size"): self.notice("size", t) if t else self.dismiss("size")
+        t = None
+        if self.info and S.card_status(self.gpu["name"], self.gpu["total"])[0] in ("ok", "untested"):
+            t = S.too_large(*self.source(), self.limit(), self.skips(), S.limit_range(self.gpu["total"])[1])
+        if t == self.notices.get("size"): return
+        if t: self.notice("size", t)
+        else: self.dismiss("size")
 
     def _settings_moved(self):
         self._check_size(); self._find_spots()
@@ -702,7 +751,7 @@ class App(QObject):
         e = self.value("ai_size") if self.info else None
         if not e: return ""
         ms, real = self.speed(e, self.skips())
-        return S.time_text(ms * (self.part()[1] - self.part()[0]) / 1000, real) + ("" if real else " (est.)") 
+        return S.time_text(ms * (self.part()[1] - self.part()[0]) / 1000, real) + ("" if real else " (est.)")
 
     def _memory(self):
         e = self.value("ai_size") if self.info else None
@@ -710,7 +759,8 @@ class App(QObject):
 
     def file_gb(self):
         """the largest the finished video can get"""
-        w, h = self.value("output"); f = self.value("format"); return (self.part()[1] - self.part()[0]) * w * h * BITS[f] * 2 ** (-(self.value("crf") - (14 if f == "x264" else 16)) / 6) / 8 / 2 ** 30
+        w, h = self.value("output"); f = self.value("format")
+        return (self.part()[1] - self.part()[0]) * w * h * BITS[f] * 2 ** (-(self.value("crf") - (14 if f == "x264" else 16)) / 6) / 8 / 2 ** 30
 
     def _disk(self):
         if not self.info or not self.value("output"): return ""
@@ -719,8 +769,9 @@ class App(QObject):
     diskText = Property(str, _disk, notify=settingsChanged)
     renderTime = Property(str, _time, notify=settingsChanged)
     memoryText = Property(str, _memory, notify=settingsChanged)
-    anyChanged = Property(bool, lambda s: bool(s.project.get("settings") or s.limit() != S.default_limit(s.gpu["name"], s.gpu["total"]) or (s.info and s._own_fields())), notify=settingsChanged)
-    canPreview = Property(bool, lambda s: bool(s.info and not s.jump and s.value("ai_size")), notify=settingsChanged)
+    anyChanged = Property(bool, lambda s: bool(s.project.get("settings") or s.limit() != S.default_limit(s.gpu["name"], s.gpu["total"])
+                                               or (s.info and s._own_fields())), notify=settingsChanged)
+    canPreview = Property(bool, lambda s: bool(s.info and not s.clock_jump and s.value("ai_size")), notify=settingsChanged)
 
     # ============================================================ building the kernels before they are needed
     def _build_key(self):
@@ -735,7 +786,7 @@ class App(QObject):
     def _built(self):
         """the sizes whose kernels are there and up to date"""
         b = self.prefs.get("built") or {}
-        return [x for k in b.get("sizes", []) for x in (k, k[:3])] if b.get("state") == self.kernel_state and kernel_files() >= b.get("files", 1) else []
+        return [x for k in b.get("sizes", []) for x in (k, k[:3])] if b.get("state") == self.kernel_state and file_count(KERNELS) >= b.get("files", 1) else []
 
     def _build(self):
         """on startup and when a video is opened: build what is missing or stale, then give the GPU memory back"""
@@ -748,9 +799,12 @@ class App(QObject):
         self.gpu = read_gpu(); need = S.peak_gb(*k[1], self.limit(), self.learned(), k[0], "skip" in k); own = self.engine is None
         if own and need > self.gpu["free"] + 0.8: self.build_timer.start(60000); return          # something else is using the card: not now
         if own: self._start_engine(low=True)
-        self.unload_timer.stop(); self.build_count = getattr(self, "build_count", 0) + 1; self.build = dict(id=f"build.{self.build_count}", key=k, own=own, part=-1.0)
+        self.unload_timer.stop(); self.build_count = getattr(self, "build_count", 0) + 1
+        self.build = dict(id=f"build.{self.build_count}", key=k, own=own, part=-1.0)
         st = {x: AUTO[x] for x in PREVIEW_KEYS}; st.update(steady="on", output=k[2], skip="on" if "skip" in k else "off")
-        self.engine.send(cmd="build", id=self.build["id"], source=k[0], sizes=[k[1]], settings=st, memory_gb=S.hard_cap(self.gpu["name"], self.gpu["total"], self.limit()), work=str(DATA / "build"), learned=self.learned())
+        self.engine.send(cmd="build", id=self.build["id"], source=k[0], sizes=[k[1]], settings=st,
+                         memory_gb=S.hard_cap(self.gpu["name"], self.gpu["total"], self.limit()), work=str(DATA / "build"),
+                         learned=self.learned())
         self.buildChanged.emit()
 
     def _build_event(self, m):
@@ -760,10 +814,14 @@ class App(QObject):
             if m["stage"] == "optimizing": b["part"] = m["done"] / m["total"]; self.buildChanged.emit()
         elif e in ("built", "error", "cancelled"):
             if e == "built":
-                sizes = self._built(); self.prefs["built"] = dict(state=self.kernel_state, files=m["kernels"], sizes=[x for i, x in enumerate(sizes) if x != b["key"] and x not in sizes[:i]][-40:] + [b["key"]]); self.save()
+                sizes = self._built()
+                others = [x for i, x in enumerate(sizes) if x != b["key"] and x not in sizes[:i]]
+                self.prefs["built"] = dict(state=self.kernel_state, files=m["kernels"], sizes=others[-40:] + [b["key"]])
+                self.save()
             else: self.build_skip.add(str(b["key"])); self.engine.note("background build:", m)
             self.build = None; self.buildChanged.emit(); self.unload_timer.start()
-            if self._build_key() in self._built() + [b["key"]] or e != "built": self.unload() if b["own"] else None
+            if self._build_key() in self._built() + [b["key"]] or e != "built":
+                if b["own"]: self.unload()
             else: self._build()
 
     buildText = Property(str, lambda s: "" if not s.build else "Optimizing for your hardware in the background..." + (f" {s.build['part']:.0%}" if s.build["part"] >= 0 else ""), notify=buildChanged)
@@ -784,8 +842,9 @@ class App(QObject):
         """the preview for frame f: the one picked with the flip buttons, else the newest with today's settings, else the newest"""
         L = self._covering(f)
         if not L: return None
-        sig = self._signature(); names = {p["file"]: p for p in L}
-        return names.get(self.project.get("picked")) or next((p for p in reversed(L) if p.get("fix") and any(x["id"] == p["fix"] and not x["undo"] for x in self.fixer.fixes)), None) or next((p for p in reversed(L) if p["asked"] == sig), L[-1])
+        sig = self._signature(); names = {p["file"]: p for p in L}; fixes = [x["id"] for x in self.fixer.fixes if not x["undo"]]
+        fixed = next((p for p in reversed(L) if p.get("fix") and p["fix"] in fixes), None)
+        return names.get(self.project.get("picked")) or fixed or next((p for p in reversed(L) if p["asked"] == sig), L[-1])
 
     def _preview_clip(self, f):
         p = self._shown(f)
@@ -794,7 +853,9 @@ class App(QObject):
         if c is None:
             try: i = media.probe(self.dir / p["file"])
             except Exception: return None
-            c = self.clips[p["file"]] = media.Clip(self.dir / p["file"], media.Index(i["t0"], i["tb"], media.Fraction(*p["fps"]), p["hi"] - p["first"]), p["first"])
+            c = self.clips[p["file"]] = media.Clip(self.dir / p["file"],
+                                                   media.Index(i["t0"], i["tb"], media.Fraction(*p["fps"]), p["hi"] - p["first"]),
+                                                   p["first"])
         return c, p["lo"], p["hi"] - 1
 
     def _parts_moved(self):
@@ -851,12 +912,14 @@ class App(QObject):
 
     def _engine_job(self, m, size, then):
         """another command for the engine; then(ok, its last message)"""
-        self._begin_job(tuple(size), then); self.engine.send(id=self.job["id"], learned=self.learned(), memory_gb=S.hard_cap(self.gpu["name"], self.gpu["total"], self.limit()), **m)
+        self._begin_job(tuple(size), then)
+        self.engine.send(id=self.job["id"], learned=self.learned(), memory_gb=S.hard_cap(self.gpu["name"], self.gpu["total"], self.limit()), **m)
 
     def _begin_job(self, size, then, **kw):
         """the job on screen, and an engine that is ready for it"""
         self.dismiss("engine"); self.player.pause(); self.unload_timer.stop(); self.jobs = getattr(self, "jobs", 0) + 1
-        self.job = dict(kw, id=f"{self.serial}.{self.jobs}", stage="starting", done=0, total=0, serial=self.serial, opt=False, cold=self.engine is None or self.build is not None, build=None, src=self.source(), then=then)
+        self.job = dict(kw, id=f"{self.serial}.{self.jobs}", stage="starting", done=0, total=0, serial=self.serial, opt=False,
+                        cold=self.engine is None or self.build is not None, build=None, src=self.source(), then=then)
         swapped = False
         if self.build:                                                # the preview goes first; kernels that are done stay done
             b, self.build = self.build, None; self.buildChanged.emit(); self.build_timer.stop()
@@ -881,7 +944,8 @@ class App(QObject):
         if not j: return dict(busy=False, text="", small="", part=-1.0)
         opt = j["opt"] and j["stage"] in ("starting", "upscaling")
         part = j["opt_part"] if opt else j["done"] / j["total"] if j["stage"] in ("upscaling", "versions") and j["total"] else -1.0
-        return dict(busy=True, text=self.STAGES["optimizing" if opt else j["stage"]], small="This only happens once per video size" if opt else "", part=float(part))
+        return dict(busy=True, text=self.STAGES["optimizing" if opt else j["stage"]],
+                    small="This only happens once per video size" if opt else "", part=float(part))
 
     jobInfo = Property("QVariantMap", _job, notify=jobChanged)
     engineLoaded = Property(bool, lambda s: s.loaded and s.engine is not None, notify=engineChanged)
@@ -944,5 +1008,7 @@ class App(QObject):
         """end the engine process: all its memory is free again"""
         self.unload_timer.stop()
         if self.build: self.build_skip.add(str(self.build["key"])); self.build = None; self.buildChanged.emit()
-        if self.engine: p, self.engine, self.loaded = self.engine, None, False; self.unloaded = time.time(); p.send(cmd="quit"); p.close(); self.old_engine = p; self.engineChanged.emit()
+        if self.engine:
+            p, self.engine, self.loaded = self.engine, None, False; self.unloaded = time.time(); p.send(cmd="quit"); p.close()
+            self.old_engine = p; self.engineChanged.emit()
         if self.job: self._end_job()
