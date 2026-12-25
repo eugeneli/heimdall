@@ -288,16 +288,17 @@ def _collapse_prompt(k, v):
 
 def prepare_lq(frames, block, size):
     """uint8 frames [n, h, w, 3] (numpy or tensor) -> [block, 3, H, W] in [-1, 1] on the GPU: bilinear to `size`, the last
-    frame repeated up to `block`, reflect-padded to multiples of 32 (recavsr.session.prepare_block)"""
-    x = torch.as_tensor(frames).to("mps").permute(0, 3, 1, 2).float()
-    x = F.interpolate(x, size=size, mode="bilinear", align_corners=False).round_().div_(127.5).sub_(1.0)
-    if x.shape[0] < block:
-        x = torch.cat((x, x[-1:].expand(block - x.shape[0], -1, -1, -1)))
-    ph, pw = (-size[0]) % STRIDE, (-size[1]) % STRIDE
-    x = x.to(HALF)
-    if pw: x = F.pad(x, (0, pw, 0, 0), mode="reflect" if pw < size[1] else "replicate")
-    if ph: x = F.pad(x, (0, 0, 0, ph), mode="reflect" if ph < size[0] else "replicate")
-    return x
+    frame repeated up to `block`, reflect-padded to multiples of 32 (recavsr.session.prepare_block). A few frames at a time: 21 at once
+    in fp32 are 500 MB at 1920x1080"""
+    ph, pw = (-size[0]) % STRIDE, (-size[1]) % STRIDE; n = len(frames); out = torch.empty((block, 3, size[0] + ph, size[1] + pw), dtype=HALF, device="mps")
+    for a in range(0, n, 3):
+        x = torch.as_tensor(frames[a:a + 3]).to("mps").permute(0, 3, 1, 2).float()
+        x = F.interpolate(x, size=size, mode="bilinear", align_corners=False).round_().div_(127.5).sub_(1.0).to(HALF)
+        if pw: x = F.pad(x, (0, pw, 0, 0), mode="reflect" if pw < size[1] else "replicate")
+        if ph: x = F.pad(x, (0, 0, 0, ph), mode="reflect" if ph < size[0] else "replicate")
+        out[a:a + len(x)] = x
+    if n < block: out[n:] = out[n - 1].clone()
+    return out
 
 
 class Stream:
@@ -321,12 +322,23 @@ class Stream:
         for c in (self.lq.c1, self.lq.c2): c.history, c.seen = None, 0
 
     def start_step(self, seed):
-        self.generator.manual_seed(seed); self.offset, self.previous = 0, None
+        seed, skip = seed if isinstance(seed, tuple) else (seed, 0)
+        self.generator.manual_seed(seed); self.offset, self.previous, self.stock, self.skip = 0, None, None, skip
         for p in self.pools: p.keep(())
 
     def start_decode(self):
         self.dframe = 0
         for p in [*self.dpools[0], *self.dpools[1]]: p.keep(())
+
+    def noise(self, frames, size, device):
+        """a piece's noise, drawn block by block. A piece that starts `skip` latent frames late gets what it would have had there"""
+        c, h, w = size; have = 0 if self.stock is None else self.stock.shape[2]
+        while have < self.skip + frames:
+            n = PREFIX_LATENTS if self.stock is None else BODY_LATENTS
+            x = torch.randn((1, c, n, h, w), generator=self.generator, device=device)
+            self.stock = x if self.stock is None else torch.cat((self.stock, x), 2); have += n
+        out, self.stock = self.stock[:, :, self.skip:self.skip + frames], self.stock[:, :, self.skip + frames:]; self.skip = 0
+        return out
 
     # ------------------------------------------------------------------ transformer
     def step(self, tokens, noise=None):
@@ -335,7 +347,7 @@ class Stream:
         frames, start = PREFIX_LATENTS if self.offset == 0 else BODY_LATENTS, self.offset
         h, w = e.height // 16, e.width // 16
         if noise is None:
-            noise = torch.randn((1, tm.in_channels, frames, h, w), generator=self.generator, device=e.device)
+            noise = self.noise(frames, (tm.in_channels, h, w), e.device)
         recycle = torch.zeros_like(noise) if self.previous is None else self.previous
         embed = lambda t: tm.patch_embedding(t).flatten(2).transpose(1, 2)[0]
         x = (embed(noise) + tokens.float() + F.linear(embed(recycle).to(HALF), *L["sr"]).float()).contiguous()
@@ -496,7 +508,7 @@ class Engine:
         """pieces: iterable of (key, frames uint8 [n, h, w, 3], (out height, out width), seed). Yields (key, first frame,
         RGB [1, 3, H, W] half in [-1, 1], padding cut off) frame by frame; the pieces interleave. What the caller does with a frame
         on the GPU counts as background work. streams: 2 with the Neural Engine, 1 without.
-        For metal_between.py: `pieces` may also give a GpuMark (work to wait for), and more(key, frame, RGB) turns a finished frame into
+        For metal_between.py: `pieces` may also give something to wait for (a GpuMark or a function), and more(key, frame, RGB) turns a finished frame into
         several: [(key, frame, RGB or a function that makes it)]."""
         streams = streams or (2 if len(self.ane) else 1)
         pieces, done, tasks = iter(pieces), collections.deque(), []           # tasks: [priority now (0 = transformer), generator, waiting for]
@@ -504,13 +516,13 @@ class Engine:
         # each stream is a line of three stages; every stage takes the pieces in the same order and goes straight on to the next one
         def prep(s, ready):
             for piece in pieces:
-                if isinstance(piece, A.GpuMark): yield piece; continue
+                if isinstance(piece, A.GpuMark) or callable(piece): yield piece; continue
                 key, frames, size, seed = piece; s.start_lq(); at, n = 0, len(frames)
                 while at < n:
                     block = 8 if at else 21; valid = min(block, n - at)
                     while len(ready) > 1: yield lambda: len(ready) <= 1
                     lq = prepare_lq(frames[at:at + valid], block, size)
-                    ready.append((key, seed, size, at, valid, lq, (yield from s.lq(lq)))); at += valid
+                    ready.append((key, seed, size, at, valid, lq, (yield from s.lq(lq)))); at += valid; lq = None
             ready.append(None)
 
         def transform(s, ready, latents):
@@ -519,7 +531,7 @@ class Engine:
                 if ready[0] is None: latents.append(None); return
                 key, seed, size, at, valid, lq, tokens = ready.popleft()
                 if not at: s.start_step(seed)
-                latents.append((key, size, at, valid, lq, (yield from s.step(tokens))))
+                latents.append((key, size, at, valid, lq, (yield from s.step(tokens)))); lq = tokens = None
 
         def decode(s, latents):
             while True:
@@ -534,7 +546,7 @@ class Engine:
                     for j in range(min(take, valid - at)):
                         item = key, a + at + j, rgb[j:j + 1, :, :size[0], :size[1]]; done.extend(more(*item) if more else [item])
                     at += take
-                latents.popleft()
+                latents.popleft(); lq = lat = rgb = None                      # (nothing of a finished block stays while this waits)
 
         for i in range(streams):
             s, ready, latents = self._stream(i), collections.deque(), collections.deque()

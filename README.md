@@ -85,6 +85,8 @@ On an RTX 5070, SD video renders at roughly **15–25 s per 300 frames** (about 
 
 Part of the model runs on the GPU and part on the Neural Engine. On the M2 Pro, SD video renders at roughly **2 frames per second** at the suggested model size, so a 2-hour movie takes about a day. A smaller **Model size** is faster, and you can pause and resume, even after a restart.
 
+To keep previews quick, the model starts at most about 50 frames before the spot you preview (80 with **Skip frames**). Deep in a long shot, a preview is therefore very close to the finished video, but not identical.
+
 ## Installing
 
 ### Windows

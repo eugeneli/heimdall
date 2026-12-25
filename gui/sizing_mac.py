@@ -4,7 +4,7 @@ import math
 
 # GB: base (5.5 of it for the Neural Engine) + per megapixel of model size + per megapixel the source has more. FULL: two pieces at a time, LEAN: one.
 # Clips with many cuts need the most; one long shot at 1920x1080 needs 13 instead of 19
-FULL, LEAN = (6.4, 6.2, 2.2), (7.2, 3.8, 1.5); LEAST = LEAN
+FULL, LEAN = (6.6, 5.9, 0.3), (8.2, 2.8, 0.6); LEAST = LEAN
 SKIP_GB, SKIP_PER_MP = 0.2, 0.3
 LOAD_GB = 10.5
 MS_PER_MP = 330.0                         # M2 Pro with 19 GPU cores

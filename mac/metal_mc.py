@@ -8,6 +8,24 @@ import functools, math
 import torch
 from metal_kernels import _lib, ints
 
+U8 = torch.uint8
+_kept = {}
+
+
+def kept(name, *parts):
+    """zeroed buffers [(shape, type), ...] that every shot of a render uses again, cut from one block of memory. PyTorch reserves memory by
+    the gigabyte and gives a gigabyte back once nothing in it is in use: buffers made anew at every cut, between short-lived ones, kept
+    several of them occupied. forget() at the end of the render"""
+    size = lambda s, t: -(-math.prod(s) * t.itemsize // 256) * 256
+    n = sum(size(*p) for p in parts); b = _kept.get(name)
+    if b is None or len(b) != n: _kept.pop(name, None); b = _kept[name] = torch.empty(n, dtype=U8, device="mps")
+    b.zero_(); at, out = 0, []
+    for s, t in parts: out.append(b[at:at + math.prod(s) * t.itemsize].view(t).view(s)); at += size(s, t)
+    return out
+
+
+def forget(): _kept.clear()
+
 _COMMON = r"""
 #include <metal_stdlib>
 using namespace metal;
@@ -194,9 +212,9 @@ class MCCore:
     def __init__(self, Hl, Wl, Hh, Wh, out, radius=4, tau=10.0, fb=1.0, sigma_e=3.0, tau_l=12.0, gain_cap=1.3, sigma_hf=2.5):
         self.lo, self.hi, self.out, self.R = (Hl, Wl), (Hh, Wh), out, radius
         self.tau, self.fb, self.sigma_e, self.tau_l, self.gain_cap, self.sigma_hf = tau, fb, sigma_e, tau_l, gain_cap, sigma_hf
-        n = self.R2 = 2 * radius + 2; new = lambda *s, t=torch.float32: torch.zeros((n, *s), device="mps", dtype=t)
-        self.raw, self.fwd, self.bwd = new(Hl, Wl), new(Hl, Wl, 2), new(Hl, Wl, 2)
-        self.Y, self.L, self.Hh, self.Lh = new(Hh, Wh), new(Hh, Wh), new(Hh, Wh, t=torch.half), new(Hh, Wh, t=torch.half)
+        n = self.R2 = 2 * radius + 2; f4, f2 = torch.float32, torch.half
+        self.raw, self.fwd, self.bwd, self.Y, self.L, self.Hh, self.Lh = kept("moving", ((n, Hl, Wl), f4), ((n, Hl, Wl, 2), f4), ((n, Hl, Wl, 2), f4),
+                                                                              ((n, Hh, Wh), f4), ((n, Hh, Wh), f4), ((n, Hh, Wh), f2), ((n, Hh, Wh), f2))
         self.stats, self.frames, self.n_in, self.n_out, self.pay, self.pyr = torch.zeros((), device="mps"), 0, 0, 0, {}, None
 
     def push(self, lo, y, payload):

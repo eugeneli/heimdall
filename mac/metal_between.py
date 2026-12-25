@@ -181,7 +181,9 @@ def run(engine, pieces, wait, limits=LIMITS, gap=GAP, count=None, streams=None):
     live = {}
 
     def chosen():
-        for key, frames, size, seed in pieces:
+        for piece in pieces:
+            if callable(piece): yield piece; continue
+            key, frames, size, seed = piece
             keys = yield from choose(frames, wait, limits, gap); live[key] = [frames, keys, None, {}]
             if count is not None: count[0] += len(keys); count[1] += len(frames)
             yield key, frames[keys], size, seed

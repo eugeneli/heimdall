@@ -10,6 +10,7 @@ from mac_torch import TORCH, out_of_memory
 
 sys.modules["hybrid_skip"] = SK                    # the shared code asks it for VERSION, TAIL and FIRST; the original is Triton
 cuda = TORCH.cuda
+RUN_UP = 48                                         # frames before a preview, as in gui/engine.py
 
 
 def setup_engine(rt, a):
@@ -24,9 +25,10 @@ def engine_run(rt, FC, u8, esize, piece, ov, warm, sink):
     """hybrid_upright._engine_run: u8 (n,h,w,3) -> sink(j, (3,eh,ew) float) for every frame, not in order"""
     n = u8.shape[0]; P = [(s, min(s + piece, n), min(s + piece + ov, n)) for s in range(0, n, piece)]; e = engine(rt, esize); half = {}
     before = getattr(rt, "before", 0); L = [i for i, (_, end, _) in enumerate(P) if end > before - ov]      # frames before a preview that nobody sees
+    late = {i: max(0, before - P[i][0] - RUN_UP) // 8 * 8 for i in L[:1]}                                   # ... and only a short run-up of the rest
     try:
-        for i, k, rgb in e.run(((i, u8[s:e2], esize, 42) for i, (s, _, e2) in enumerate(P) if i in L), 1 if len(L) == 1 else None):
-            s, end, _ = P[i]; g = s + k; x = rgb[0].float()
+        for i, k, rgb in e.run(((i, u8[s + late.get(i, 0):e2], esize, (42, late.get(i, 0) // 4)) for i, (s, _, e2) in enumerate(P) if i in L), 1 if len(L) == 1 else None):
+            s, end, _ = P[i]; k += late.get(i, 0); g = s + k; x = rgb[0].float()
             if g >= end and i + 1 not in L: continue
             if g >= end or (s and k < ov and i - 1 in L):                                    # in two pieces: crossfade once both are there
                 if g not in half: half[g] = i, x; continue
@@ -38,7 +40,9 @@ def engine_run(rt, FC, u8, esize, piece, ov, warm, sink):
 
 
 def render_segment(*q):
-    with out_of_memory(): return _render(*q)
+    try:
+        with out_of_memory(): return _render(*q)
+    finally: MP.forget()
 
 
 def _render(rt, a, info, ra, info_scan, plan, A, B, out, stats):
@@ -112,10 +116,15 @@ def _render(rt, a, info, ra, info_scan, plan, A, B, out, stats):
                 if g + 1 == e2: ahead.pop(cur, None); cur, at = cur + 1, 0
 
         def feed():
+            last = None
             for i, (s, e, e2, kind) in enumerate(P):
                 if kind == "T": continue
+                if a.resident < 0 and last is not None:                       # memory is tight: the piece before leaves completely first
+                    k = P[last][2] - P[last][0] - 1; yield lambda: cur > last or k in ahead.get(last, ())
+                    advance(1 << 60); torch.mps.synchronize(); gc.collect(); cuda.empty_cache()
+                last = i
                 while cur < i and P[cur][3] == "T" and s - P[cur][0] - at > 500: advance(8)      # don't run far ahead of a long stretch without the model
-                store.pull_to(e2 - A); yield i, torch.stack([store.lr[j - A] for j in range(s, e2)]), esize, 42
+                store.pull_to(e2 - A); yield i, torch.stack([store.lr[j - A] for j in range(s, e2)]), esize, (42, 0 if i or a.skip_frames else getattr(a, "late", 0) // 4)
         eng = engine(rt, esize) if any(p[3] == "R" for p in P) else None; streams = 1 if a.resident < 0 or sum(p[3] == "R" for p in P) == 1 else None; through = [0, 0]
         run = eng and (SK.run(eng, feed(), metal_ane.GpuMark, count=through, streams=streams) if a.skip_frames else eng.run(feed(), streams))
         try:
