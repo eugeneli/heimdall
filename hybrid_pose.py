@@ -29,7 +29,7 @@ def run(src, a=0, b=None, out=None):
     c = av.open(str(src)); v = c.streams.video[0]; v.thread_type = "AUTO"; fps = float(U.snap_fps(v))
     a0, a = a, (a + EVERY - 1) // EVERY * EVERY
     first = U.first_pts(src)
-    if a: c.seek(round(max(0, a - 60) / fps / v.time_base) + first, stream=v)
+    it = U.deinterlace.frames_at(c, v, round(max(0, a - 60) / fps / v.time_base) + first, int((a + .49) / fps / v.time_base) + first) if a else c.decode(v)
     H, buf, t0 = {}, [], time.time()
 
     def flush():
@@ -44,7 +44,7 @@ def run(src, a=0, b=None, out=None):
                 if f <= MAXF: r.append([round(float(P[:, 0].mean()), 1), round(float(P[:, 1].mean()), 1), round(f, 1), int(eyes)])
             if r: H[i] = r
         buf.clear()
-    for f in c.decode(v):
+    for f in it:
         i = round(float((f.pts - first) * v.time_base) * fps)   # frame ordinal also when the stream starts after 0
         if i < a or i % EVERY: continue
         if b is not None and i >= b: break

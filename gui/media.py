@@ -135,7 +135,7 @@ class Decoder(QObject):
         it = None
         if last is not None and last[0] < k <= last[0] + 12: it = last[1]
         if it is None:
-            c.seek(clip.index.pts_of(max(0, k - EARLY)), stream=v, backward=True, any_frame=False); it = c.decode(v)
+            it = deinterlace.frames_at(c, v, clip.index.pts_of(max(0, k - EARLY)), clip.index.pts_of(k))
         for f in it:
             if self.gen != gen: self.pos.pop(clip.path, None); return
             if f.pts is None: continue
@@ -214,12 +214,15 @@ class Sound:
         return np.ascontiguousarray(y) if a == b == 1 else (y * np.linspace(a, b, len(y), dtype=np.float32)[:, None]).astype(np.int16)
 
     def _pcm(self, c, a):
-        rs = av.AudioResampler(format="s16", layout="stereo", rate=self.RATE); begun = False
+        new = lambda: av.AudioResampler(format="s16", layout="stereo", rate=self.RATE); rs, kind, begun = new(), None, False
         for p in c.demux(a):
             if self.stop_.is_set(): return
             try: frames = p.decode()
             except av.error.InvalidDataError: continue
             for f in frames:
+                k = f.format.name, f.layout.name, f.sample_rate
+                if kind and k != kind: rs = new()                   # TV recordings change between stereo and 5.1
+                kind = k
                 for g in rs.resample(f):
                     x = g.to_ndarray().reshape(-1, 2)
                     if not begun:                                   # cut or pad so that sample 0 belongs to time t

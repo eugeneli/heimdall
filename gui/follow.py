@@ -23,8 +23,8 @@ def send(event, **kw): OUT.write(json.dumps(dict(event=event, **kw)) + "\n"); OU
 
 def frames(src, pts, a, b):
     with av.open(src) as c:
-        v = c.streams.video[0]; v.thread_type = "AUTO"; c.seek(int(pts[max(0, a - 30)]), stream=v, backward=True)
-        for f in c.decode(v):
+        v = c.streams.video[0]; v.thread_type = "AUTO"
+        for f in FX.U.deinterlace.frames_at(c, v, int(pts[max(0, a - 30)]), int(pts[a])):
             if f.pts is None: continue
             i = int(np.searchsorted(pts, f.pts))
             if i >= b: return

@@ -76,14 +76,14 @@ def scan_faces(src, scan, cache, on=None):
             z, ix, t = fut.pop(0); r = z.result(); idx.extend(ix); faces.extend(r); th.extend(t)
             with open(old, "a") as f: f.write(json.dumps(dict(idx=ix, faces=r, thumb=t)) + "\n")
     if first > 2000:                                                # go on from there
-        pts = sorted(p.pts for p in c.demux(v) if p.pts is not None); go = pts[first]; c.seek(pts[first - 30], stream=v, backward=True); i = first - 1
-    else: go = None
+        pts = sorted(p.pts for p in c.demux(v) if p.pts is not None); go = pts[first]; i = first - 1; import deinterlace; it = deinterlace.frames_at(c, v, pts[first - 30], go)
+    else: go, it = None, c.decode(v)
     with ThreadPoolExecutor(5) as ex:
         def submit():
             ix = list(at); z = ex.submit(_detect, list(buf)); fut.append((z, ix, [cv2.resize(g, (32, 18), interpolation=cv2.INTER_AREA).ravel().tolist() for g in buf])); buf.clear(); at.clear()
             if on: z.add_done_callback(lambda z: z.exception() or on(ix, z.result(), len(want)))
             collect(8)
-        for f in c.decode(v):
+        for f in it:
             if go is not None and (f.pts is None or f.pts < go): continue
             i += 1
             if i in want and i >= first:

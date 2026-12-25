@@ -154,7 +154,7 @@ class Fixer(QObject):
         if self.state == "pick" and not self.made.get("again"): self._keep(self.made)
         if self.state: self._end()
         if self.p: self.stopApply()
-        self.listChanged.emit()
+        self.swapping = False; self.listChanged.emit()
 
     def _shot(self, f):
         E = [0] + [c for c in self.app.cuts or [] if 0 < c < self.app.info["frames"]] + [self.app.info["frames"]]; return max(x for x in E if x <= f), min(x for x in E if x > f)
@@ -242,10 +242,15 @@ class Fixer(QObject):
     faceList = Property("QVariantList", lambda s: [dict(x=(x - .65 * z) / s._scale()[0], y=(y - .75 * z) / s._scale()[1], w=1.3 * z / s._scale()[0], h=1.5 * z / s._scale()[1]) for x, y, z in s.faces] if s.state == "draw" and not s.keys and not s.whole_ else [], notify=boxChanged)
 
     # ============================================================ making the versions
+    def _asked(self):
+        """the settings the fixed video has: those of a paused render of these frames (its size stays, whatever the memory limit is now), else today's"""
+        r = self.app.render; s = r.spec(); lo, hi = r.stretch() if s else (0, 0)
+        return s["asked"] if s and not s.get("finished") and lo <= self.lo and self.hi <= hi else self.app._signature()
+
     def _base(self):
         """the file that shows this stretch as it is now: the finished video, a finished part, a preview with today's settings"""
         a, r = self.app, self.app.render; done = self._render().get("finished") and r.parts
-        L = r.parts if done else [p for p in a.project["previews"] if p["asked"] == a._signature()] + r.parts
+        L = r.parts if done else [p for p in a.project["previews"] if p["asked"] == self._asked()] + r.parts
         return next((p for p in reversed(L) if p["lo"] <= self.lo and p["hi"] >= self.hi and list(p["asked"]["output"]) == list(self.out())), None)
 
     @Slot()
@@ -254,7 +259,7 @@ class Fixer(QObject):
         if self.state != "draw" or self.waiting or not (self.whole_ or self.path) or a.job: return
         self.state = "make"; a.player.pause(); self.changed.emit(); b = self._base()
         if b: self._send(b)
-        else: a._preview(self.lo, self.hi - self.lo, self._shown)                     # nothing to compare with yet
+        else: a._preview(self.lo, self.hi - self.lo, self._shown, self._asked())                     # nothing to compare with yet
 
     def _shown(self, ok):
         """the preview this fix needs is ready, or not"""
@@ -437,9 +442,12 @@ class Fixer(QObject):
         for x in L:
             x["applied"] = False
             for f in [*self.folder(x["id"]).glob("before_*.mp4"), *self.folder(x["id"]).glob("new_*.mp4")]: f.unlink(missing_ok=True)
-        n = sum(list(x["out"]) != list(size) for x in L)
+        self.left_out(size, lo, hi); self.listChanged.emit()
+
+    def left_out(self, size, lo, hi):
+        """says so if there are fixes that a render of [lo, hi) can't take"""
+        n = sum(list(x["out"]) != list(size) and not x["undo"] and x["lo"] < hi and x["hi"] > lo for x in self.fixes)
         if n: self.app.notice("fixes", f"{n} fix{'' if n == 1 else 'es'} made for another output size will not be in this video.")
-        self.listChanged.emit()
 
     def rendered(self, ids):
         """a render finished with these fixes in it"""
@@ -508,7 +516,7 @@ class Fixer(QObject):
         if r and not self.swapping: self._swap(Path(r["old"]), Path(r["new"]), False)
 
     def _swap(self, old, new, keep, tries=30):
-        a = self.app; a.player.pause(); self.swapping = True; a.render._look(True); d = a.player.right.dec
+        a = self.app; here = a.dir; a.player.pause(); self.swapping = True; a.render._look(True); d = a.player.right.dec
         for p in (old, new): d.let_go(p); a.clips.pop(str(p), None)
         a.player.right.cache.clear()
         try:
@@ -517,7 +525,7 @@ class Fixer(QObject):
                 if new.exists(): os.replace(new, old)                               # (in one step: there is always a whole video)
             else: new.unlink(missing_ok=True)
         except OSError:
-            if tries: QTimer.singleShot(200, lambda: a.project.get("review") and self._swap(old, new, keep, tries - 1)); return
+            if tries: QTimer.singleShot(200, lambda: a.info and a.dir == here and self.swapping and self._swap(old, new, keep, tries - 1)); return
             self.swapping = False; a.render._look(True); a.notice("engine", "Another program is using the video. Close it there and try again."); return
         r = a.project.pop("review")
         for i in r.get("all", []):

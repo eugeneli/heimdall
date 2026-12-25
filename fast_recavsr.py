@@ -91,7 +91,7 @@ class Reader:
 
     def __init__(self, src, start, count, lr_wh, torch):
         import av
-        self.torch = torch
+        self.torch, self.stop = torch, False         # stop: nobody wants the rest
         self.av, self.src, self.start, self.count = av, str(src), start, count
         self.lr_wh = lr_wh
         self.q = queue.Queue(maxsize=300)
@@ -107,6 +107,7 @@ class Reader:
         return t
 
     def _run(self):
+        import deinterlace
         av = self.av
         try:
             c = av.open(self.src)
@@ -124,11 +125,11 @@ class Reader:
                 raise RuntimeError(f"--src-start {self.start} is beyond the input ({len(pts)} packets)")
             target = int(pts[self.start])
             # 30 frames early: after a seek to a non-IDR keyframe the decoder can drop that very frame (everything 1 late)
-            c.seek(int(pts[max(0, self.start - 30)]), stream=vs, backward=True, any_frame=False)
             vs.thread_type = "AUTO"
             n = 0
-            for f in c.decode(vs):
-                if f.pts < target:
+            for f in deinterlace.frames_at(c, vs, int(pts[max(0, self.start - 30)]), target):
+                if self.stop: break
+                if f.pts is None or f.pts < target:
                     continue
                 if n == 0 and f.pts != target:
                     raise RuntimeError(f"decoder skipped frame {self.start} of {self.src}")
@@ -339,6 +340,7 @@ class Writer:
             self.q_enc.put(None)
 
     def _enc(self):
+        fr = 0
         try:
             while (fr := self.q_enc.get()) is not None:
                 t = time.perf_counter()
@@ -352,7 +354,7 @@ class Writer:
             self.enc_busy += time.perf_counter() - t
         except Exception as e:
             self.err = self.err or e
-            while self.q_enc.get() is not None:
+            while fr is not None and self.q_enc.get() is not None:      # (None has come already: nothing follows it)
                 pass
 
 

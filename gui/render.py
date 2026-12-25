@@ -86,7 +86,7 @@ class Render(QObject):
     def resume(self):
         a = self.app
         if self.busy() or a.job or a.fixer.state: return
-        a.dismiss("engine"); a.player.pause(); self.state, self.st = "waiting", {}; self.poll.start(); self._poll(); a.settingsChanged.emit()
+        a.dismiss("engine"); a.fixer.left_out(self.spec()["settings"]["output"], *self.stretch()); a.player.pause(); self.state, self.st = "waiting", {}; self.poll.start(); self._poll(); a.settingsChanged.emit()
 
     def _launch(self):
         a = self.app

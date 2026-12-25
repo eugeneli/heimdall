@@ -2,7 +2,7 @@
   python -I -X utf8 gui/analyse.py VIDEO FOLDER
 1. index.npy: the timestamp of every frame (exact frame numbers)   2. timing and interlacing   3. scene cuts (scan_<key>.json)
 4. faces in about one frame per two seconds (faces_<key>.json): the spots to check, and what a full render needs first
-Prints one JSON object per line: index, timing, interlaced, cuts, faces, scanned, failed. Ends with its stdin, so it never outlives the window."""
+Prints one JSON object per line: index, jump, timing, interlaced, cuts, faces, scanned, failed. Ends with its stdin, so it never outlives the window."""
 import json, os, sys, threading
 from pathlib import Path
 
@@ -17,12 +17,35 @@ import deinterlace as D, recavsr_util as U
 def send(event, **kw): OUT.write(json.dumps(dict(event=event, **kw)) + "\n"); OUT.flush()
 
 
+class Jump(Exception):
+    """the times in the file start again or leap ahead: recordings joined end to end"""
+
+
+def jumped(src, a, b):
+    """no picture between a and b (seconds): a jump of the clock, or only a still picture, with sound going on?"""
+    with av.open(src) as c:
+        if not c.streams.audio: return b - a > 600
+        s = c.streams.audio[0]; c.seek(int((a + b) / 2 / s.time_base), stream=s, backward=True)
+        for n, p in enumerate(c.demux(s)):
+            if p.pts is not None and a + 5 < float(p.pts * s.time_base) < b - 5: return False
+            if n > 200: break
+    return True
+
+
 def index(src, out):
     if out.exists(): return np.load(out, mmap_mode="r")
     import array
     with av.open(src) as c:
-        a = array.array("q", (p.pts for p in c.demux(c.streams.video[0]) if p.pts is not None))
-    P = np.sort(np.frombuffer(a, np.int64)); tmp = out.with_suffix(".tmp.npy"); np.save(tmp, P); os.replace(tmp, out); return P
+        v = c.streams.video[0]; a = array.array("q"); sec = 1 / float(v.time_base); top, was, low = None, None, 0
+        for p in c.demux(v):
+            if p.pts is None: continue
+            if top is not None:
+                if p.pts > top + sec: was = top
+                elif p.pts < top - sec and was is not None and p.pts >= was - sec: top, was = was, None      # one wild time, and it goes on as before
+                low = low + 1 if p.pts < top - sec else 0
+                if low >= 25 or p.pts > top + 60 * sec and jumped(src, top / sec, p.pts / sec): raise Jump((top - (v.start_time or 0)) / sec)
+            top = p.pts if top is None else max(top, p.pts); a.append(p.pts)
+    P = np.sort(np.frombuffer(a, np.int64)); tmp = out.with_suffix(".tmp.npy"); U.save_npy(tmp, P); os.replace(tmp, out); return P
 
 
 def interlaced(src, P):
@@ -50,7 +73,10 @@ def interlaced(src, P):
 
 def main(src, folder):
     threading.Thread(target=lambda: (IN.read(), os._exit(0)), daemon=True).start()
-    folder.mkdir(parents=True, exist_ok=True); P = index(src, folder / "index.npy"); send("index", frames=len(P))
+    folder.mkdir(parents=True, exist_ok=True); U.drop_broken(folder)
+    try: P = index(src, folder / "index.npy")
+    except Jump as e: send("jump", at=e.args[0]); return
+    send("index", frames=len(P))
     with av.open(src) as c: v = c.streams.video[0]; fps, tb = U.snap_fps(v), v.time_base; st = v.start_time or 0
     off = float(np.abs((P - P[0]) * float(tb * fps) - np.arange(len(P))).max()) if len(P) else 0
     g, holes = D.grid(P, tb, fps); odd = g is None; g = D.even(P, tb) if odd else g

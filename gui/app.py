@@ -177,7 +177,7 @@ class App(QObject):
 
     def __init__(self):
         super().__init__(); DATA.mkdir(parents=True, exist_ok=True)
-        self.data, self.old_engine, self.faces, self.scanned, self.scan_failed, self.scan_part, self.spots = DATA, None, [], False, False, None, []
+        self.data, self.old_engine, self.faces, self.scanned, self.scan_failed, self.scan_part, self.spots, self.jump = DATA, None, [], False, False, None, [], False
         self.player = Player(); self.player.frameChanged.connect(self._moved)
         self.player.failed.connect(lambda t: self.notice("read", "This part of the video can't be shown. " + t))
         self.path = self.src = self.info = self.dir = self.index = self.cuts = self.scan = self.engine = self.job = None
@@ -281,6 +281,7 @@ class App(QObject):
             if path.lower().endswith(".dei"): raise ValueError("open the video itself")
         except Exception as e: self.notice("open", f"{Path(path).name} can't be opened: {e}"); return
         if self.fixer.p: self.notice("engine", "Fixes are being put into the video. Wait for it before you open another one."); return
+        if self.fixer.swapping: self.notice("engine", "The video is being replaced. Try again in a moment."); return
         self.close_video(); self.notices.clear()
         self.path, self.src, self.mode, self.info, self.dir = path, src, mode, info, d; self.kind = read_json(self.project_dir(path) / "source.json", {}); self.dir.mkdir(parents=True, exist_ok=True)
         f = self.dir / "project.json"; p = self.project = read_json(f, None); whole = p is not None
@@ -288,8 +289,10 @@ class App(QObject):
         p = self.project = p or {}
         p.setdefault("version", 1); p.setdefault("settings", {}); p["source"] = dict(path=path, size=st.st_size, mtime_ns=st.st_mtime_ns)
         p["previews"] = [x for x in p.get("previews", []) if (self.dir / x["file"]).exists()]
-        if whole: self._tidy()
-        self.index = media.Index(info["t0"], info["tb"], info["fps"], info["frames"]); self.clip = media.Clip(src, self.index); self.cuts, self.clips = None, {}; self.faces, self.scanned, self.scan_failed, self.scan_part, self.cut_part = [], False, False, None, 0
+        if not (d / "project_damaged.json").exists(): self._tidy() if whole else None
+        elif not whole:                                                      # the files of the damaged project stay, so new ones need other names
+            for k, L in (("count", d.glob("preview_*.mp4*")), ("fix_count", d.glob("fixes/fix_*"))): p[k] = max((int(x.name[-4:] if k == "fix_count" else x.name[8:12]) for x in L), default=0)
+        self.index = media.Index(info["t0"], info["tb"], info["fps"], info["frames"]); self.clip = media.Clip(src, self.index); self.cuts, self.clips = None, {}; self.faces, self.scanned, self.scan_failed, self.scan_part, self.cut_part, self.jump = [], False, False, None, 0, False
         self.player.open(path, info, self.clip); self.player.right.clip_at = self._preview_clip
         self.gpu = read_gpu(); t = S.card_status(self.gpu["name"], self.gpu["total"])[1]
         if t: self.notices["card"] = t
@@ -303,6 +306,10 @@ class App(QObject):
 
     @staticmethod
     def read(f): return read_json(f, None)
+
+    def _used(self):
+        """is there work that belongs to the frame numbers of today?"""
+        p = self.project; return bool(any(p.get(k) for k in ("previews", "fixes", "compared", "to_fix", "render")) or self.job or self.fixer.state)
 
     def _tidy(self):
         """what a crash or a cancelled job left in this project's folder"""
@@ -405,7 +412,7 @@ class App(QObject):
             if self.src == self.path: self._fields(grid=m["grid"], holes=m["holes"], even=m["even"] or None)
         elif e == "interlaced":
             self._fields(share=m["share"], order=m["order"]); x = m["share"] or 0; own = self.kind.get("deinterlace"); self.keysChanged.emit()
-            used = self.project["previews"] or self.project.get("fixes") or self.project.get("render") or self.job or self.fixer.state; gaps, even = self.kind.get("holes"), self.kind.get("even")
+            used = self._used(); gaps, even = self.kind.get("holes"), self.kind.get("even")
             if (gaps or even) and self.kind.get("grid"):
                 if used: self.notice("timing", "Uneven frame rate: the finished video will drift away from its sound." if even else f"{gaps} frames are missing in this video, so the finished one will run ahead of the sound.")
                 else:
@@ -417,13 +424,18 @@ class App(QObject):
                 else: QTimer.singleShot(0, lambda p=self.path: self.path == p and self.src == p and self._again(f"Interlaced video: deinterlaced to {2 * float(self.info['fps']):.4g} fps. Change it in Settings."))
             if own == "off" and x > .5: self.notice("interlaced", "Interlaced video: moving edges will look like combs. Turn on Deinterlacing in Settings.")
             elif .2 < x <= .5 and not own: self.notice("interlaced", "Parts look interlaced. If moving edges look like combs, turn on Deinterlacing in Settings.")
+        elif e == "jump":
+            self.jump = self.scan_failed = True; self.settingsChanged.emit()
+            self.notice("scan", f"The times in this video jump at {time_label(m['at'])}, probably where two recordings were joined. It can't be upscaled like this. Open the original recordings instead.")
         elif e == "scanning": self.cut_part = m["part"]
         elif e == "cuts": self.cuts = m["cuts"]
         elif e == "faces": self.faces += m["faces"]; self.scan_part = m["done"] / max(1, m["total"]); self.spot_timer.isActive() or self.spot_timer.start()
         elif e == "scanned": self.scanned = True; self._find_spots()
-        elif e == "failed" and self.kind.get("grid") and not self.kind.get("fill") and not self.job and not self.fixer.state and not self.project.get("render"):
+        elif e == "failed" and self.kind.get("grid") and not self.kind.get("fill") and self._used():
+            self.scan_failed = True; self.notice("scan", "Part of this video may be damaged. Previews still work where it can be read. To render it, close Heimdall, choose Delete work and open the video again.")
+        elif e == "failed" and self.kind.get("grid") and not self.kind.get("fill"):
             self._fields(fill=True, damaged=True); QTimer.singleShot(0, lambda p=self.src: self.src == p and self._again())
-        elif e == "failed": self.scan_failed = True; self.notice("scan", "Part of this video couldn't be analysed, so it may be damaged. Previews still work where it can be read.")
+        elif e == "failed" or e == "ended" and not self.scanned and not self.scan_failed: self.scan_failed = True; self.notice("scan", "Part of this video couldn't be analysed, so it may be damaged. Previews still work where it can be read.")
 
     def scan_text(self):
         return "" if self.scanned else "Looking for scene changes..." + (f" {self.cut_part:.0%}" if self.cut_part else "") if self.scan_part is None else f"Looking for faces... {self.scan_part:.0%}"
@@ -487,7 +499,7 @@ class App(QObject):
         n, d, clip, total, serial = self.THUMBS, self.dir / "thumbs", self.clip, self.info["frames"], self.serial; ar = self.info["w"] / self.info["h"]
 
         def run():
-            import av
+            import av, deinterlace
             from PySide6.QtGui import QImage
             c = None
             try:
@@ -496,7 +508,7 @@ class App(QObject):
                     f = d / f"{i}.jpg"
                     if not f.exists():
                         c = c or av.open(clip.path); v = c.streams.video[0]
-                        c.seek(clip.index.pts_of(int(total * (i + .5) / n)), stream=v, backward=True); g = next(c.decode(v))
+                        t = clip.index.pts_of(int(total * (i + .5) / n)); g = next(deinterlace.frames_at(c, v, t, t))
                         h = 108; w = round(h * ar / 4) * 4; a = g.reformat(width=w, height=h, format="rgb24").to_ndarray().tobytes()
                         QImage(a, w, h, w * 3, QImage.Format.Format_RGB888).save(str(f), "JPG", 88)
                     if self.serial != serial: return
@@ -674,7 +686,7 @@ class App(QObject):
     renderTime = Property(str, _time, notify=settingsChanged)
     memoryText = Property(str, _memory, notify=settingsChanged)
     anyChanged = Property(bool, lambda s: bool(s.project.get("settings") or s.limit() != S.default_limit(s.gpu["name"], s.gpu["total"]) or (s.info and s._own_fields())), notify=settingsChanged)
-    canPreview = Property(bool, lambda s: bool(s.info and s.value("ai_size")), notify=settingsChanged)
+    canPreview = Property(bool, lambda s: bool(s.info and not s.jump and s.value("ai_size")), notify=settingsChanged)
 
     # ============================================================ building the kernels before they are needed
     def _build_key(self):
@@ -792,12 +804,12 @@ class App(QObject):
         if self.index.pts is None: self.notice("engine", "Still reading the file. Try again in a moment."); return
         self._preview(self.player.target, 1 if seconds == 0 else round(seconds * float(self.info["fps"])))
 
-    def _preview(self, start, n, then=None):
-        """frames [start, start + n); then(ok): called when it is finished, was cancelled or failed"""
-        sizes = [tuple(self.value("ai_size"))]
+    def _preview(self, start, n, then=None, asked=None):
+        """frames [start, start + n); then(ok): called when it is finished, was cancelled or failed; asked: other settings than today's"""
+        st = dict(asked or self._signature()); sizes = [tuple(st["size"])]
         while len(sizes) < 4 and (s := S.step_down(*sizes[-1], self.info["w"], self.info["h"])): sizes.append(s)
         k = self.project["count"] = self.project.get("count", 0) + 1
-        name = f"preview_{k:04d}.mp4"; st = self._signature()
+        name = f"preview_{k:04d}.mp4"
         self._begin_job(sizes[0], then, file=name, label=self._label(sizes[0]), asked=dict(st)); st.pop("size")
         self.engine.send(cmd="preview", id=self.job["id"], file=self.src, index=str(self.dir / "index.npy"), cuts=self.cuts, start=start, frames=n,
                          memory_gb=S.hard_cap(self.gpu["name"], self.gpu["total"], self.limit()),

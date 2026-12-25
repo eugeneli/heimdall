@@ -75,7 +75,7 @@ Window {
     Shortcut { sequence: "Ctrl+O"; enabled: Fixer.info.state === "" && !root.menuOwner && !leaving.visible && !saving.visible; onActivated: App.browse(root) }
 
     DropArea {
-        id: drop; anchors.fill: parent; z: 50
+        id: drop; anchors.fill: parent; z: 50; enabled: !leaving.visible && !saving.visible
         onDropped: d => { if (d.hasUrls) App.openUrl(d.urls[0]) }
         Rectangle { anchors.fill: parent; visible: drop.containsDrag; color: "#20e2b04a"; border.width: 2; border.color: Theme.accent }
     }
