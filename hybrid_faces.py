@@ -15,6 +15,9 @@ LOOK, SAME = 12000, 0.70     # frames searched around a shot, thumbnail correlat
 C, ANGLES = 1152, (0, -35, 35, -70, 70, -110, 110, 180)
 
 
+class NoDetector(RuntimeError): pass
+
+
 def _detect(g):
     import cv2, numpy as np
     hh, ww = g[0].shape; s = 1000 / max(ww, hh)
@@ -28,10 +31,10 @@ def _detect(g):
         p.stdin.close()
     except OSError: pass                                # it ended early: the line count below says so
     [t.join() for t in T]
-    if p.wait(): raise RuntimeError(f"face detector failed: {got[1][-400:]}")
+    if p.wait(): raise NoDetector(f"face detector failed: {got[1][-400:]}")
     L = [l.strip()[1:] for l in got[0].decode().split("\n") if l.startswith("F")]
     if len(L) != len(g) * len(ANGLES):
-        raise RuntimeError(f"face detector returned {len(L)} lines: {got[1][-400:]}")
+        raise NoDetector(f"face detector returned {len(L)} lines: {got[1][-400:]}")
     out = []
     for i in range(len(g)):
         r = []
@@ -76,7 +79,7 @@ def scan_faces(src, scan, cache, on=None):
             z, ix, t = fut.pop(0); r = z.result(); idx.extend(ix); faces.extend(r); th.extend(t)
             with open(old, "a") as f: f.write(json.dumps(dict(idx=ix, faces=r, thumb=t)) + "\n")
     if first > 2000:                                                # go on from there
-        pts = sorted(p.pts for p in c.demux(v) if p.pts is not None); go = pts[first]; i = first - 1; import deinterlace; it = deinterlace.frames_at(c, v, pts[first - 30], go)
+        pts = sorted(p.pts for p in c.demux(v) if p.pts is not None and not p.is_discard); go = pts[first]; i = first - 1; import deinterlace; it = deinterlace.frames_at(c, v, pts[first - 30], go)
     else: go, it = None, c.decode(v)
     with ThreadPoolExecutor(5) as ex:
         def submit():

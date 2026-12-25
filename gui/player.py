@@ -212,6 +212,7 @@ class Player(QObject):
             if self._show(f):
                 if f > self.target + 1: self.dropped += f - self.target - 1
                 self.target = f; self.frameChanged.emit()
+            elif pos >= self.total + self.fps: self.pause(); return           # the last pictures can't be read
             else: self.timer.start(4); return
         if f >= self.total - 1: self.pause(); return
         self.timer.start(max(1, int((f + 1 - pos) / self.fps * 1000) + 1))

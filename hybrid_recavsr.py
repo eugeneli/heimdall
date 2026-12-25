@@ -221,7 +221,7 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
             writer.hook = lambda k, pl: (A + k) in Wf and mix(A + k, store.lr[k], pl)
     if a.grain != "off":                                  # last: swapped faces get it too
         gr = GR.Grain(torch, rt.F, Fixer(rt, wh[1], size, 0).blur, wh[::-1], size, rt.lw); face = writer.hook
-        writer.hook = lambda k, pl: (face and face(k, pl), gr(store.lr[k].to(dev, non_blocking=True), pl, oh, 1023))
+        writer.hook = lambda k, pl: (face and face(k, pl), gr(store.lr[k].to(dev, non_blocking=True), pl, oh, 1023, A + k, A + k in cut))
     shots = U.shots(A, B, info_scan["cuts"]); P = [p for p in plan if A <= p[0] < B]
     assert P[0][0] == A and P[-1][1] == B and all(x[1] == y[0] for x, y in zip(P, P[1:])), "plan does not cover the segment"
     gc.collect(); torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats(dev)
@@ -394,6 +394,8 @@ def prepare(a, info, D, scan_dir=None):
     segs = RR.plan(A, B, scan["cuts"], a.seg)
     ident = [a.engine_wh, a.out_wh, a.tone_anchor, a.no_deblock, a.nvfp4_ffn, a.mid_win, a.keep_anchor, a.crf, a.preset, a.seg, 2, a.external and U.source_key(a.external), plan] + (["span"] if a.span else []) + ([] if a.no_face_blend else ["faces"]) + ([] if a.no_face_blend or a.no_pose else ["pose"]) + ([] if a.mc_lock == "off" else ["mc", a.mc_lock] + ([a.mc_min_drift] if a.mc_lock == "auto" else [])) + (["av1", a.av1_crf] if a.codec == "av1" else []) + ([] if a.keep_detail == "off" else ["detail", KD.rules(a.keep_detail)]) + ([] if a.grain == "off" else ["grain", GR.VERSION]) + ([] if a.tilted == "off" else ["upright", a.tilted_max, a.tilted_zero]) + ([] if (FX.LO, FX.HI) == (52, 60) else ["limit", FX.LO, FX.HI]) + sorted((k, v) for k, v in os.environ.items() if k in ENV_KEYS)
     if a.skip_frames: import hybrid_skip; ident += ["skip", hybrid_skip.VERSION]
+    if info.get("untagged_hd"): ident.append("bt709")           # read as BT.601 before: the finished parts of such a render have other colours
+    if getattr(a, "no_pose_model", False): ident.append("no pose model")
     work = D / ("hy_" + hashlib.sha1((U.source_key(a.input) + json.dumps(ident)).encode()).hexdigest()[:10]); U.drop_broken(work)
     return scan, total, A, B, plan, segs, work
 

@@ -32,6 +32,12 @@ def film(f, level):
 
 
 T = Path(t); one, two = T / "one.mp4", T / "two.mp4"; film(one, 80); film(two, 140)
+
+# which card: the one the model runs on, not the driver's first one
+two_cards = [dict(name="GTX 1650", total=4., free=4., uuid="GPU-aa", cc=(7, 5)), dict(name="RTX 5070", total=12., free=11., uuid="GPU-bb", cc=(12, 0))]; real, E = A.cards, os.environ
+for have, var, want, then in ((two_cards, "", "RTX 5070", "GPU-bb"), (two_cards, "GPU-aa", "GTX 1650", "GPU-aa"), (two_cards, "GPU-gone", "RTX 5070", "GPU-bb"), (two_cards, "0", "GTX 1650", "0"), (two_cards[1:], "GPU-gone", "RTX 5070", "GPU-bb"), (two_cards[1:], "", "RTX 5070", ""), ([], "", "", "")):
+    E["CUDA_VISIBLE_DEVICES"] = var; A.cards = lambda: have; ok(A.read_gpu()["name"] == want and E.get("CUDA_VISIBLE_DEVICES", "") == then, ("card", var, E.get("CUDA_VISIBLE_DEVICES")))
+A.cards = real; E.pop("CUDA_VISIBLE_DEVICES", None); E.pop("CUDA_DEVICE_ORDER", None)
 A.read_gpu = lambda *a: dict(name="NVIDIA GeForce RTX 5070", total=11.94, free=11.0); A.App._build = lambda *x, **k: None      # (nothing goes to the GPU)
 ui, a, e_, w = G.build([])
 shot = lambda n, lo, asked: dict(file=n, first=lo, lo=lo, hi=lo + 30, fps=[30, 1], size=asked["size"], asked=asked, label="", peak_gb=1, made=1)
@@ -72,4 +78,31 @@ a._scanned(a.scan, dict(event="jump", at=3.0)); ok(not a.canPreview and "0:03" i
 from PySide6.QtQuick import QQuickItem
 drop = next(x for x in w.findChildren(QQuickItem) if x.metaObject().className().startswith("QQuickDropArea")); ok(drop.isEnabled(), "drop")
 a.project["to_fix"] = [5]; w.close(); wait(lambda: False, .3); ok(w.isVisible() and not drop.isEnabled(), "question")
+# measurements that can't be saved don't cost the preview
+a.open(str(one)); wait(lambda: a.scanned); a.engine = type("E", (), dict(send=lambda s, **m: sent.append(m), close=lambda s, **k: None))(); n = len(a.project["previews"]); (a.dir / "preview_0050.mp4").write_bytes(one.read_bytes())
+a.job = dict(id="p", then=None, file="preview_0050.mp4", asked=a._signature(), label="x", serial=a.serial, src=a.source(), build=None, cold=False, stage="upscaling", opt=False, done=0, total=1); write = A.write_json
+def full(f, x):
+    if f.name == "measurements.json": raise OSError(28, "No space left on device")
+    write(f, x)
+A.write_json = full; a._engine(a.engine, dict(event="preview_done", id="p", gpu="g", size=[640, 480], first=0, lo=0, hi=30, fps=[30, 1], peak_gb=6., resident=30, rendered=90, ms_per_frame=20., optimized=False, certain=True)); A.write_json = write
+ok(a.job is None and len(a.project["previews"]) == n + 1, "preview kept"); a.engine = None
+
+# a face detector that doesn't work is no damaged video
+a._scanned(a.scan, dict(event="failed", faces=True, text="x")); ok("face detection" in a.notices["scan"] and a.dir.name != "filled", "detector")
+
+# playing stops although the last pictures can't be read
+P = a.player; f = T / "cut.mkv"
+with av.open(str(one)) as c, av.open(str(f), "w") as o:
+    v = o.add_stream_from_template(c.streams.video[0]); K = [p for p in c.demux(video=0) if p.dts is not None]
+    for k, p in enumerate(K):
+        if k > 112: q = av.Packet(bytes(p.size)); q.pts, q.dts, q.time_base = p.pts, p.dts, p.time_base; p = q
+        p.stream = v; o.mux(p)
+a.open(str(f)); wait(lambda: a.index.pts is not None, 10); P.goto(80); wait(lambda: False, .5)
+for s in (P.left, P.right): s.size = (32, 24); s.pane = s.pane or type("N", (), dict(im=None, show=lambda s, x: setattr(s, "im", x)))()
+P.play(); ok(P.playing, "plays"); ok(wait(lambda: not P.playing, 8), "stops at the end")
+
+# temporary files of a finished video with [...] in its name; the parts of a render that failed as it was resumed
+F.going = dict(new=str(T / "A [1080p]_x.mp4")); L = [T / "A [1080p]_x.video.part.mp4", T / "A [1080p]_x.video.part.mp4.0.run.mp4", T / "A 1_x.video.part.mp4"]; [x.write_bytes(b"1") for x in L]; F._leftovers()
+ok([x.exists() for x in L] == [False, False, True], "leftovers"); a.open(str(one)); w_ = a.dir / "hy_test"; w_.mkdir(); (w_ / "c_00000000_00000060.mp4").write_bytes(b"1")
+a.project["render"] = dict(id="2", file=a.src, out=str(T / "o2.mp4"), size=[640, 480], source=list(a.source()), settings=a._signature(), label="", asked=a._signature(), work="hy_test"); a.render.state, a.render.st = "paused", {}; a.render.discard(); ok(not (w_ / "c_00000000_00000060.mp4").exists(), "parts of a cancelled render")
 print(f"project: {checks} checks passed", flush=True); a.quit(); os._exit(0)

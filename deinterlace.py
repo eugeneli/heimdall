@@ -20,6 +20,11 @@ import av
 real_open = getattr(av, "open_without_dei", av.open)
 
 
+def matrix(f):
+    """the colour matrix to read frame (or stream) f with. HD video that doesn't name one is BT.709, as players take it; ffmpeg would take BT.601"""
+    return 1 if f.colorspace == 2 and (f.width >= 1280 or f.height > 576) else f.colorspace
+
+
 def grid(P, tb, fps):
     """(the "fill" entry for sorted timestamps P, how many frames are missing), or (None, 0) if they don't lie on an even grid"""
     import numpy as np
@@ -33,14 +38,45 @@ STD = [Fraction(n, d) for n, d in ((24000, 1001), (24, 1), (25, 1), (30000, 1001
 
 
 def even(P, tb):
-    """the "fill" entry for a video with a variable frame rate: the rate most of its frames have (60 at most). Where it is slower, frames
-    are shown again; where it is faster, some are left out. The length, and so the sound, stays right."""
+    """the "fill" entry for a video with a variable frame rate: a standard rate if every frame then has a place of its own (film on DVDs is
+    shown for 2 and 3 fields in turn), else the rate most of its frames have (60 at most). Where it is slower, frames are shown again;
+    where it is faster, some are left out. The length, and so the sound, stays right."""
     import numpy as np
     d = np.diff(np.asarray(P)); d = d[d > 0]
     if not len(d): return None
+    x = (np.asarray(P) - int(P[0])) * float(tb); r = (len(P) - 1) / x[-1]; k = np.arange(len(P)); near = [(float(np.ptp(x * float(s) - k)), s) for s in STD if abs(float(s) - r) < .01 * r]
+    if near and (np.rint(x * float(min(near)[1])) == k).all(): return dict(fps=str(min(near)[1]), t0=int(P[0]), n=len(P))
     m = np.median(d); r = min(60.0, 1 / (float(d[np.abs(d - m) <= .25 * m].mean()) * float(tb))); s = min(STD, key=lambda x: abs(float(x) - r))
     fps = s if abs(float(s) - r) < .03 * r else Fraction(r).limit_denominator(1001)
     return dict(fps=str(fps), t0=int(P[0]), n=int(round(float((int(P[-1]) - int(P[0])) * tb * fps))) + 1)
+
+
+def fields(src):
+    """does every half-picture have a time of its own (H.264 of some TV recordings and camcorders)? Then the time from one frame to the next, else None"""
+    import numpy as np
+    with av.open(str(src)) as c:
+        v = c.streams.video[0]
+        if v.codec_context.name not in ("h264", "hevc"): return None
+        P, F = [], []
+        for p in c.demux(v):
+            if p.pts is not None: P.append(p.pts)
+            try: F += [f.pts for f in p.decode() if f.pts is not None]
+            except av.error.InvalidDataError: pass
+            if len(P) >= 160: break
+    F = np.unique(F)
+    if len(F) < 8: return None
+    P = np.unique(P); T = float(np.median(np.diff(F))); half = np.setdiff1d(P[(P >= F[0]) & (P <= F[-1])], F)
+    if len(half) < .2 * len(F): return None
+    at = (half - F[np.searchsorted(F, half) - 1]) / T; return T if np.mean(np.abs(at - .5) < .15) > .8 else None
+
+
+def whole(P, T):
+    """the times of whole frames among sorted times P, some of which are those of second halves; T: from one frame to the next"""
+    import numpy as np
+    out, last = [], None
+    for p in P:
+        if last is None or p - last > .75 * T: out.append(p); last = p
+    return np.array(out, np.int64)
 
 
 def make(path, video, mode, order, fill=None):
@@ -54,6 +90,7 @@ def make(path, video, mode, order, fill=None):
 
 class Packet:
     """stands for the packet of a half-picture where only times are asked for"""
+    is_discard = False
     def __init__(self, pts, dts, key, tb): self.pts, self.dts, self.is_keyframe, self.time_base = pts, dts, key, tb
 
 
@@ -95,10 +132,10 @@ class Container:
     def _time(self, k): return self.fill["t0"] + round(k / self.v.rate / self.v.real.time_base)
 
     def _packets(self):
-        if not self.fill: yield from ((p.pts, p.dts, p.is_keyframe) for p in self.c.demux(self.v.real)); return
+        if not self.fill: yield from ((p.pts, p.dts, p.is_keyframe) for p in self.c.demux(self.v.real) if not p.is_discard); return
         n, seen, low = self.fill["n"], set(), 0 if self.sought is None else None
         for p in self.c.demux(self.v.real):
-            if p.pts is None: continue
+            if p.pts is None or p.is_discard: continue                # (discard: before the start of a video that was cut without encoding it again)
             s = self._slot(p.pts)
             if low is None: low = s
             if not 0 <= s < n or s in seen or s < low: continue

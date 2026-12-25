@@ -1,6 +1,6 @@
 """The fix tool, window side: a box drawn on the picture, followed through the shot by gui/follow.py; every version of it made by the
 engine; the approved one saved with the project, used by the full render or spliced into the finished file by gui/fixes.py."""
-import json, os, shutil, time
+import glob, json, os, shutil, time
 from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, Qt, QTimer, Signal, Slot
@@ -492,7 +492,7 @@ class Fixer(QObject):
         (a.dir / "apply.json").unlink(missing_ok=True)
 
     def _leftovers(self):
-        n = Path(self.going["new"]); [self._delete(f) for f in list(n.parent.glob(n.stem + ".video.part.mp4*")) + [n.with_name(n.stem + ".part.mp4")] if f.exists()]
+        n = Path(self.going["new"]); [self._delete(f) for f in list(n.parent.glob(glob.escape(n.stem) + ".video.part.mp4*")) + [n.with_name(n.stem + ".part.mp4")] if f.exists()]
 
     def _applied(self, p, m):
         if p is not self.p: return

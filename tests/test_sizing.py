@@ -48,6 +48,14 @@ for g in (4, 6, 8, 11.94, 15.9, 23.9, 31.8): a, b = S.limit_range(g); assert a <
 assert S.suggest(640, 480, 5.0) is None; assert S.suggest(640, 480, 14.5)[0] > w12[0], "sizes follow the limit"
 # learning: a higher measured peak keeps fewer blocks on the card, old measurements don't count, and speeds replace the rough guess
 L = [dict(w=1408, h=1056, peak_gb=10.6, ms_per_frame=50.0, resident=30)]; assert S.resident(1408, 1056, T, L) < 30; eq(S.resident(1408, 1056, T, [dict(L[0], resident=None)]), 30, "old measurement")
+assert "Skip frames" in S.too_large(2560, 1440, T, True, 11.5) and S.too_large(2560, 1440, T, False, 11.5) is None
+x = S.too_large(2560, 1440, 7.0, False, 11.5); assert "memory limit of at least" in x and S.too_large(2560, 1440, float(x.split("at least ")[1].split(" GB")[0]), False, 11.5) is None, x
+assert "Raise it" in S.too_large(1920, 1080, 6.0, True, 11.5) or "Skip frames" in S.too_large(1920, 1080, 6.0, True, 11.5); assert "GPU with about" in S.too_large(3840, 2160, T, False, 11.5)
+for src in ((2560, 1440), (3840, 2160), (1440, 2560)): assert max(S.mp(*s) for s in S.shapes(*src, 1, 4)) <= 19 and S.suggest(*src, 90.0), src
+assert "too large for the model" in S.too_large(7680, 4320, 90.0, False, 95.0)
+slow = dict(w=1408, h=1056, ms_per_frame=89.0, resident=-1); fast = dict(w=1408, h=1056, ms_per_frame=50.0, resident=30)
+eq(S.ms_per_frame(1408, 1056, C, [slow, slow, fast]), (50.0, True), "speeds with and without waiting blocks don't mix"); eq(S.ms_per_frame(1408, 1056, C, [slow, fast], blocks=-1)[1], True, "nor the other way")
+x = S.ms_per_frame(1408, 1056, C, [slow]); assert 45 < x[0] < 65 and not x[1], x
 eq(S.suggest(640, 480, T, L), (1408, 1056), "the size stays"); eq(S.ms_per_frame(1408, 1056, C, L), (50.0, True), "speed"); assert not S.ms_per_frame(1408, 1056)[1]
 eq(S.step_down(1408, 1056, 640, 480), (1312, 984), "step down")
 eq(S.time_text(4500), "about 1 h 15 min", "time"); eq(S.time_text(36000), "about 10 h", "time"); eq(S.time_text(20), "under 1 min", "time")

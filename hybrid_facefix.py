@@ -77,12 +77,12 @@ def cluster(F):
     return [[*np.median([x[:3] for x in g], 0).tolist(), len(g), tilt(g)] for g in out]
 
 
-def tilted(idx, faces, tracks, lo=HI, hi=210, deg=35, wh=None):
-    """face tracks of lo..hi px whose median tilt is >= deg: the shots where ReCaVSR scribbles lids, brows and mouths, for
+def tilted(idx, faces, tracks, lo=None, hi=210, deg=35, wh=None):
+    """face tracks of lo (None: HI)..hi px whose median tilt is >= deg: the shots where ReCaVSR scribbles lids, brows and mouths, for
     review (the tilt is not used for blending). [(first frame, last frame, median px, median tilt, crop, path)]; crop = source
     x,y,w,h around the head over the whole track (x, y multiples of 8), path = [[frame, x, y, px], ...] per sample: for
     hybrid_upright.py"""
-    D, out = [cluster(F) for F in faces], []
+    D, out = [cluster(F) for F in faces], []; lo = HI if lo is None else lo
     for k0, P, *_ in tracks:
         A, Z = [], []
         for j, (x, y, s) in enumerate(P):
@@ -219,10 +219,12 @@ class Mixer:
         for k in ks:
             if self.runs and k - self.runs[-1][1] < 250: self.runs[-1][1] = k
             else: self.runs.append([k, k])
-        self.ext = None
+        self.ext = self.last = None
 
     def _external(self, i):
         import fast_recavsr as R
+        if self.last != i - 1: self.fix.hold = None               # another face, maybe in another shot
+        self.last = i
         if self.ext is None or not (self.ext[1] <= i <= self.ext[2]):
             r = next(r for r in self.runs if r[0] <= i <= r[1]); self.fix.hold = None
             self.ext = [R.Reader(self.external, i, r[1] + 1 - i, (self.hw[1], self.hw[0]), self.torch), i, r[1]]
@@ -394,7 +396,11 @@ def main():
         idx = [i for d in parts for i in d[0]]; faces = [f for d in parts for f in d[1]]; th = np.concatenate([np.asarray(d[2]) for d in parts])
     else: idx, faces, th = scan_dense(a.source, total, skip, e0, e1, work, reuse, None if a.no_pose else True)
     E = [x for x in edges if e0 <= x <= e1]
-    tr = track(idx, faces, th, E, wh[0]); ia = np.array(idx); tl = tilted(idx, faces, tr, wh=wh)
+    with av.open(a.source) as c: wc = c.streams.video[0].width   # faces are found on the stored frame: x to display pixels, as in segment_weights
+    r = wh[0] / wc; tr = track(idx, faces, th, E, wc); ia = np.array(idx); tl = tilted(idx, faces, tr, wh=(wc, wh[1]))
+    if r != 1:
+        tl = [(f0, f1, z, t, [c[0] * r, c[1], c[2] * r, c[3]], [[i, x * r, y, q] for i, x, y, q in pa], *q2) for f0, f1, z, t, c, pa, *q2 in tl]
+        tr = [(k0, P * np.array([r, 1, 1]), *q2) for k0, P, *q2 in tr]
     (work / f"tilted_{e0}_{e1}.json").write_text(json.dumps(tl))
     if tl: say(f"{len(tl)} tilted face tracks ({HI}-210 px, >= 35 deg) for review: {work / f'tilted_{e0}_{e1}.json'}")
     for path in filter(None, a.add.split(";")):

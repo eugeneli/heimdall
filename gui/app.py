@@ -45,16 +45,35 @@ def length_label(sec):
     return f"{int(sec)} s" if sec < 90 else f"{m // 60} h {m % 60} min" if m >= 60 else f"{m} min"
 
 
-def read_gpu():
-    """name, total and free memory from the driver's own library (no CUDA)"""
-    none = dict(name="", total=0, free=0)
+def cards():
+    """the NVIDIA cards, from the driver's own library (no CUDA): dicts name, total and free memory, uuid, cc (compute capability)"""
+    L = []
     try:
-        N = ctypes.WinDLL("nvml.dll"); N.nvmlInit_v2(); h = ctypes.c_void_p()
-        if N.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(h)): return none
-        b = ctypes.create_string_buffer(96); N.nvmlDeviceGetName(h, b, 96)
-        m = (ctypes.c_ulonglong * 3)(); N.nvmlDeviceGetMemoryInfo(h, m); N.nvmlShutdown()
-        return dict(name=b.value.decode(), total=m[0] / S.GB, free=m[1] / S.GB)
-    except (OSError, AttributeError): return none
+        N = ctypes.WinDLL("nvml.dll"); n = ctypes.c_uint()
+        if N.nvmlInit_v2(): return L
+        N.nvmlDeviceGetCount_v2(ctypes.byref(n))
+        for i in range(n.value):
+            h = ctypes.c_void_p()
+            if N.nvmlDeviceGetHandleByIndex_v2(i, ctypes.byref(h)): continue
+            b, u = ctypes.create_string_buffer(96), ctypes.create_string_buffer(96); N.nvmlDeviceGetName(h, b, 96); N.nvmlDeviceGetUUID(h, u, 96)
+            m = (ctypes.c_ulonglong * 3)(); N.nvmlDeviceGetMemoryInfo(h, m); c = (ctypes.c_int * 2)(); N.nvmlDeviceGetCudaComputeCapability(h, ctypes.byref(c, 0), ctypes.byref(c, 4))
+            L.append(dict(name=b.value.decode(), total=m[0] / S.GB, free=m[1] / S.GB, uuid=u.value.decode(), cc=tuple(c)))
+        N.nvmlShutdown()
+    except (OSError, AttributeError): pass
+    return L
+
+
+def read_gpu():
+    """the card the model runs on: the one CUDA_VISIBLE_DEVICES names, else the best. With several cards, or a name that no card has any
+    more (data/gpu.json of a PC whose card was replaced), the variable is set: the engine must take the same one"""
+    L, want = cards(), os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")[0].strip()
+    if not L: return dict(name="", total=0, free=0)
+    g = next((c for c in L if want.startswith("GPU-") and c["uuid"].startswith(want)), None)
+    if want.isdigit() and int(want) < len(L): os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"; g = L[int(want)]      # (the driver's own order)
+    if g is None:
+        g = max(L, key=lambda c: (c["cc"], c["total"]))
+        if len(L) > 1 or want: os.environ["CUDA_VISIBLE_DEVICES"] = g["uuid"]
+    return {k: g[k] for k in ("name", "total", "free")}
 
 
 class JobObject:
@@ -260,6 +279,7 @@ class App(QObject):
         d = self.project_dir(self.path); d.mkdir(parents=True, exist_ok=True); self.kind = {**read_json(d / "source.json", {}), **k}; self.kind = {a: b for a, b in self.kind.items() if b is not None}; write_json(d / "source.json", self.kind)
 
     def _gap_text(self):
+        if self.kind.get("fields") and not self.kind.get("holes") and not self.kind.get("damaged"): return ""       # nothing is missing or changed
         if self.kind.get("even"): return f"Uneven frame rate: evened out to {float(Fraction(self.kind['grid']['fps'])):.4g} fps."
         n = self.kind.get("holes") or 0; return (f"{n} missing frame{'s' * (n != 1)}" + " and " * bool(self.kind.get("damaged")) if n else "") + (("damaged" if n else "Damaged") + " frames" if self.kind.get("damaged") else "") + ": the one before is shown there, so the sound stays in sync."
 
@@ -296,8 +316,9 @@ class App(QObject):
         self.player.open(path, info, self.clip); self.player.right.clip_at = self._preview_clip
         self.gpu = read_gpu(); t = S.card_status(self.gpu["name"], self.gpu["total"])[1]
         if t: self.notices["card"] = t
-        if self.kind.get("fill"): self.notices["timing"] = self._gap_text()
+        if self.kind.get("fill") and self._gap_text(): self.notices["timing"] = self._gap_text()
         if info["turned"]: self.notices["turned"] = "This video is stored sideways and only turned by the player. The finished one will be sideways."
+        if info["hdr"]: self.notices["hdr"] = "HDR video: Heimdall can't convert it, so the colors will look pale."
         self._check_size(); self.changed.emit(); self.keysChanged.emit(); self.settingsChanged.emit(); self.previewsChanged.emit(); self.noticesChanged.emit()
         self.scan = Process([ROOT / "gui" / "analyse.py", src, self.dir], self.dir / "analyse.log", low=True); self.scan.message.connect(self._scanned)
         self.render.opened(); self.fixer.opened(); self._find_spots(); self.fixer.listChanged.emit(); self.fixer.stripChanged.emit()
@@ -407,21 +428,23 @@ class App(QObject):
             import numpy as np
             pts = np.load(self.dir / "index.npy", mmap_mode="r"); self.index.pts, self.index.frames = pts, len(pts)
             if len(pts) != self.info["frames"]: self.info["frames"] = self.player.total = len(pts); self.changed.emit(); self.settingsChanged.emit()
-            self.player.refresh()
+            self.player.left.cache.clear(); self.player.refresh()               # (pictures so far were found with estimated numbers)
         elif e == "timing":
-            if self.src == self.path: self._fields(grid=m["grid"], holes=m["holes"], even=m["even"] or None)
+            if self.src == self.path: self._fields(grid=m["grid"], holes=m["holes"], even=m["even"] or None, fields=m.get("fields") or None)
         elif e == "interlaced":
             self._fields(share=m["share"], order=m["order"]); x = m["share"] or 0; own = self.kind.get("deinterlace"); self.keysChanged.emit()
-            used = self._used(); gaps, even = self.kind.get("holes"), self.kind.get("even")
-            if (gaps or even) and self.kind.get("grid"):
-                if used: self.notice("timing", "Uneven frame rate: the finished video will drift away from its sound." if even else f"{gaps} frames are missing in this video, so the finished one will run ahead of the sound.")
+            used = self._used(); gaps, even, two = self.kind.get("holes"), self.kind.get("even"), self.kind.get("fields")
+            if (gaps or even or two) and self.kind.get("grid"):
+                if used and not gaps and not even: pass
+                elif used: self.notice("timing", "Uneven frame rate: the finished video will drift away from its sound." if even else f"{gaps} frames are missing in this video, so the finished one will run ahead of the sound.")
                 else:
-                    self._fields(fill=True); self.notice("timing", self._gap_text())
+                    self._fields(fill=True)
+                    if self._gap_text(): self.notice("timing", self._gap_text())
                     if not (x > .5 and not own): QTimer.singleShot(0, lambda p=self.path: self.path == p and self.src == p and self._again())
             if x > .5 and not own:
                 if used:
                     self._fields(deinterlace="off"); own = "off"               # work that is there already stays as it is
-                else: QTimer.singleShot(0, lambda p=self.path: self.path == p and self.src == p and self._again(f"Interlaced video: deinterlaced to {2 * float(self.info['fps']):.4g} fps. Change it in Settings."))
+                else: QTimer.singleShot(0, lambda p=self.path: self.path == p and self.src == p and self._again(f"Interlaced video: deinterlaced to {2 * float(Fraction(self.kind['grid']['fps']) if self.kind.get('fill') else self.info['fps']):.4g} fps. Change it in Settings."))
             if own == "off" and x > .5: self.notice("interlaced", "Interlaced video: moving edges will look like combs. Turn on Deinterlacing in Settings.")
             elif .2 < x <= .5 and not own: self.notice("interlaced", "Parts look interlaced. If moving edges look like combs, turn on Deinterlacing in Settings.")
         elif e == "jump":
@@ -431,6 +454,8 @@ class App(QObject):
         elif e == "cuts": self.cuts = m["cuts"]
         elif e == "faces": self.faces += m["faces"]; self.scan_part = m["done"] / max(1, m["total"]); self.spot_timer.isActive() or self.spot_timer.start()
         elif e == "scanned": self.scanned = True; self._find_spots()
+        elif e == "failed" and m.get("faces"):
+            self.scan_failed = True; self.notice("scan", "Windows' face detection didn't work, so this video can't be rendered. Details are in analyse.log. On Windows N, install the Media Feature Pack.")
         elif e == "failed" and self.kind.get("grid") and not self.kind.get("fill") and self._used():
             self.scan_failed = True; self.notice("scan", "Part of this video may be damaged. Previews still work where it can be read. To render it, close Heimdall, choose Delete work and open the video again.")
         elif e == "failed" and self.kind.get("grid") and not self.kind.get("fill"):
@@ -509,7 +534,7 @@ class App(QObject):
                     if not f.exists():
                         c = c or av.open(clip.path); v = c.streams.video[0]
                         t = clip.index.pts_of(int(total * (i + .5) / n)); g = next(deinterlace.frames_at(c, v, t, t))
-                        h = 108; w = round(h * ar / 4) * 4; a = g.reformat(width=w, height=h, format="rgb24").to_ndarray().tobytes()
+                        h = 108; w = round(h * ar / 4) * 4; a = g.reformat(width=w, height=h, format="rgb24", src_colorspace=deinterlace.matrix(g)).to_ndarray().tobytes()
                         QImage(a, w, h, w * 3, QImage.Format.Format_RGB888).save(str(f), "JPG", 88)
                     if self.serial != serial: return
                     self.thumbReady.emit(serial, i)
@@ -630,7 +655,7 @@ class App(QObject):
         self.project["settings"] = {}; self.prefs.get("limit_gb", {}).pop(self.gpu["name"], None); self._settings_moved()
 
     def _check_size(self):
-        t = S.too_large(*self.source(), self.limit(), self.skips()) if self.info and S.card_status(self.gpu["name"], self.gpu["total"])[0] in ("ok", "untested") else None
+        t = S.too_large(*self.source(), self.limit(), self.skips(), S.limit_range(self.gpu["total"])[1]) if self.info and S.card_status(self.gpu["name"], self.gpu["total"])[0] in ("ok", "untested") else None
         if t != self.notices.get("size"): self.notice("size", t) if t else self.dismiss("size")
 
     def _settings_moved(self):
@@ -664,10 +689,14 @@ class App(QObject):
 
     partInfo = Property("QVariantMap", _part_info, notify=settingsChanged)
 
+    def speed(self, size, skip):
+        """(milliseconds per frame of the open video at this size, measured?)"""
+        return S.ms_per_frame(*size, self.gpu["name"], self.learned(), skip, S.resident(*size, self.limit(), self.learned(), self.source(), skip))
+
     def _time(self):
         e = self.value("ai_size") if self.info else None
         if not e: return ""
-        ms, real = S.ms_per_frame(*e, self.gpu["name"], self.learned(), self.skips())
+        ms, real = self.speed(e, self.skips())
         return S.time_text(ms * (self.part()[1] - self.part()[0]) / 1000, real) + ("" if real else " (est.)") 
 
     def _memory(self):
@@ -900,7 +929,9 @@ class App(QObject):
             r["ms_per_frame"] = m["ms_per_frame"]
         L.append(r); del L[:-200]; self.keep_learned()
 
-    def keep_learned(self): write_json(DATA / "measurements.json", self.learned_all)
+    def keep_learned(self):
+        try: write_json(DATA / "measurements.json", self.learned_all)
+        except OSError as e: print("measurements:", repr(e), file=sys.stderr)      # (only estimates: no reason to lose the preview)
 
     @Slot()
     def unload(self):

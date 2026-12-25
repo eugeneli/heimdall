@@ -40,9 +40,17 @@ def grain(src_noise, out_noise):
     g = GR.Grain(torch, F, blur, (H, W), (2 * H, 2 * W), lw); q = np.random.default_rng(1)
     s = np.clip(base + q.normal(size=base.shape) * src_noise, 0, 255); o = F.interpolate(torch.from_numpy(base).float()[None, None], scale_factor=2, mode="bicubic")[0, 0]
     o = o + torch.from_numpy(q.normal(size=o.shape)).float() * out_noise; plane = torch.cat([(64 + o * 876 / 255).round().clamp(0, 1023), torch.full((H, 2 * W), 512.)]).to(torch.int32)
-    lr = torch.from_numpy(np.repeat(s.astype(np.uint8)[..., None], 3, 2)); before = plane.clone(); g(lr, plane, 2 * H, 1023)
+    lr = torch.from_numpy(np.repeat(s.astype(np.uint8)[..., None], 3, 2)); before = plane.clone(); g(lr, plane, 2 * H, 1023, 0)
     m = lambda p: float(g.noise_of(g._down((p[:2 * H].float()[None, None] - 64) * 255 / 876)))
     return m(before), m(plane), float(g.noise_of(torch.from_numpy(s).float()[None, None]))
 b, a, s = grain(6, 0); assert abs(a - s) < .25 * s and a > 3 * b, (b, a, s)
 b, a, s = grain(0, 0); assert a - b < .2, (b, a, s)
-print("grain: 2 checks passed")
+g = GR.Grain(torch, F, blur, (H, W), (2 * H, 2 * W), lw); q = np.random.default_rng(2); flat = torch.cat([torch.full((2 * H, 2 * W), 480), torch.full((H, 2 * W), 512)]).to(torch.int32); L = []
+def shown(i, noise, cut=False):
+    p = flat.clone(); g(torch.from_numpy(np.clip(base + np.random.default_rng(i).normal(size=base.shape) * noise, 0, 255).astype(np.uint8)[..., None].repeat(3, 2)), p, 2 * H, 1023, i, cut); return p
+for i in range(7): one = shown(i, 8, not i); L.append(float(g.amp))
+c = shown(7, 0, True); assert float(g.amp) < .1 * L[-1], "a clean shot after a grainy one has none of its grain"
+for i in range(8, 11): shown(i, 0)
+shown(11, 8, True); assert abs(float(g.amp) / L[0] - 1) < .1, "and a grainy one after a clean one all of its own"
+g.amp = None; g.n = 0; assert torch.equal(shown(0, 8, True), shown(0, 8, True)), "a frame's grain doesn't depend on what came before it"
+print("grain: 5 checks passed")

@@ -124,7 +124,7 @@ class Decoder(QObject):
 
     def _image(self, f, o, size):
         w, h = size
-        g = o[2].reformat(f, width=w, height=h, format="rgba", interpolation=Interpolation.BILINEAR, src_colorspace=f.colorspace, threads=1)      # its threads overwrite pixels at the left edge
+        g = o[2].reformat(f, width=w, height=h, format="rgba", interpolation=Interpolation.BILINEAR, src_colorspace=deinterlace.matrix(f), threads=1)      # its threads overwrite pixels at the left edge
         p = g.planes[0]; im = QImage(w, h, QImage.Format.Format_RGBA8888_Premultiplied); n = im.bytesPerLine()
         a = np.frombuffer(p, np.uint8).reshape(h, p.line_size); np.frombuffer(im.bits(), np.uint8).reshape(h, n)[:, :w * 4] = a[:, :w * 4]
         return im
@@ -280,5 +280,5 @@ def probe(path):
         tb = v.time_base; start = f.pts or 0
         dur = float(v.duration * tb) if v.duration else float(c.duration or 0) / av.time_base
         return dict(raw_w=v.width, raw_h=v.height, w=int(round(v.width * float(sar) / 2)) * 2, h=v.height // 2 * 2, fps=fps, tb=tb, t0=start,
-                    frames=max(1, v.frames or round(dur * float(fps))), audio=bool(c.streams.audio), turned=int(getattr(f, "rotation", 0) or 0) % 360, codec=v.codec_context.name, pix_fmt=v.codec_context.pix_fmt,
+                    frames=max(1, v.frames or round(dur * float(fps))), audio=bool(c.streams.audio), turned=int(getattr(f, "rotation", 0) or 0) % 360, hdr=int(v.codec_context.color_trc or 0) in (16, 18), codec=v.codec_context.name, pix_fmt=v.codec_context.pix_fmt,
                     field=str(getattr(v.codec_context, "field_order", "") or ""))

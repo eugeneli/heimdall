@@ -149,7 +149,7 @@ class Engine:
                 try: r = self.render(m, S, size)
                 except self.torch.OutOfMemoryError: self.settle()
                 if r:
-                    if self.lean: self.tight.add((size, m["memory_gb"]))       # no need to fail there again
+                    if self.lean: self.tight.add((size, wh, self.skip, m["memory_gb"]))       # no need to fail there again
                     break
                 self.clean()                                                   # (only now nothing holds on to the broken-off render any more)
                 if k == len(tries) - 1: raise Problem("Not enough GPU memory. Close other programs or raise the limit in Settings.")
@@ -179,7 +179,7 @@ class Engine:
 
     def resident(self, size, src, memory_gb):
         """how much of the model stays on the card (blocks of 30); the rest waits in normal memory"""
-        card = self.torch.cuda.get_device_name(); return -1 if self.lean or (tuple(size), memory_gb) in self.tight else sizing.resident(*size, memory_gb - sizing.spare(card), self.learned, src, self.skip)
+        card = self.torch.cuda.get_device_name(); return -1 if self.lean or (tuple(size), tuple(src), self.skip, memory_gb) in self.tight else sizing.resident(*size, memory_gb - sizing.spare(card), self.learned, src, self.skip)
 
     def settle(self):
         """let copies that are under way end before anything frees the memory they write to"""
@@ -289,9 +289,11 @@ class Engine:
             if np.mean((np.abs(x[:, 1] - P[k, 0]) < P[k, 2] / 2) & (np.abs(x[:, 2] - P[k, 1]) < P[k, 3] / 2)) < .5: continue        # another face
             if S["tilted"] == "on" and S["face_limit"][1] <= z <= 130 and t >= 35 and q[1] < .25: auto = True; continue
             keep.append((f0, f1, z, t, [c[0] * r, c[1], c[2] * r, c[3]], pa, *q))
-        if not keep: return None, auto
-        ew, eh = m["size"]; self.say("upright"); FC = rt.FC; a = pipeline_args(H, src, m["out"], m["size"], S, d / "job.json", 14)
-        a.resident = self.resident(m["size"], wh, m["memory_gb"]); H.setup_engine(rt, a)
+        ew, eh = m["size"]; FC = rt.FC; a = pipeline_args(H, src, m["out"], m["size"], S, d / "job.json", 14); a.resident = self.resident(m["size"], wh, m["memory_gb"])
+        if not keep:
+            if a.resident < sizing.BLOCKS: a.resident = min(a.resident, 0); H.setup_engine(rt, a); self.clean()      # the model isn't needed: out of the way
+            return None, auto
+        self.say("upright"); H.setup_engine(rt, a)
 
         def read(f0, k):
             x = H.Reader(src, f0, k, wh, torch)
@@ -303,6 +305,16 @@ class Engine:
         self.clean(); return hook, auto
 
     def fix(self, m):
+        try: return self.versions(m)
+        except self.oom(): self.settle()
+        self.clean(); self.lean = True                                         # once more with all of the model waiting in normal memory
+        try: return self.versions(m)
+        finally: self.lean = False
+
+    def oom(self):
+        return self.torch.OutOfMemoryError if self.rt else ()
+
+    def versions(self, m):
         """the area of m["path"] (a box per frame, source pixels) as it is now and in every version that fits, as clips: raw_* (what gets
         blended in), view_* (zoomed in, following the box, for the comparison), full_* (the whole picture with the fix)"""
         import numpy as np, recavsr_util as U, hybrid_span, fixes as X
@@ -351,21 +363,23 @@ class Engine:
     # ---- main loop
     def run(self):
         import queue
-        Q = queue.Queue()
+        Q, off = queue.Queue(), set()
 
         def listen():
             for line in IN:
                 try: m = json.loads(line)
                 except ValueError: continue
                 if m.get("cmd") == "cancel":
+                    off.add(m.get("id"))                                       # (it may still be waiting for its turn)
                     if m.get("id") in (None, self.id): self.cancel.set()
                 elif m.get("cmd") == "quit": break
                 else: Q.put(m)
             os._exit(0)                                                        # the window is gone or wants the memory back
         threading.Thread(target=listen, daemon=True).start(); send("ready", version=1)
         while True:
-            m = Q.get(); self.id = m.get("id"); self.cancel.clear()
+            m = Q.get(); self.cancel.clear(); self.id = m.get("id")
             try:
+                if self.id is not None and self.id in off: raise Cancelled
                 if m.get("cmd") == "preview": self.preview(m)
                 elif m.get("cmd") == "build": self.build(m)
                 elif m.get("cmd") == "fix": self.fix(m)
