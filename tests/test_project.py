@@ -32,13 +32,14 @@ def film(f, level):
         for p in s.encode(None): c.mux(p)
 
 
-T = Path(t); one, two = T / "one.mp4", T / "two.mp4"; film(one, 80); film(two, 140)
+T = Path(t).resolve() if A.MAC else Path(t); one, two = T / "one.mp4", T / "two.mp4"; film(one, 80); film(two, 140)
 
 # which card: the one the model runs on, not the driver's first one
 two_cards = [dict(name="GTX 1650", total=4., free=4., uuid="GPU-aa", cc=(7, 5)),
              dict(name="RTX 5070", total=12., free=11., uuid="GPU-bb", cc=(12, 0))]
 real, E = A.cards, os.environ
 for have, var, want, then in ((two_cards, "", "RTX 5070", "GPU-bb"), (two_cards, "GPU-aa", "GTX 1650", "GPU-aa"), (two_cards, "GPU-gone", "RTX 5070", "GPU-bb"), (two_cards, "0", "GTX 1650", "0"), (two_cards[1:], "GPU-gone", "RTX 5070", "GPU-bb"), (two_cards[1:], "", "RTX 5070", ""), ([], "", "", "")):
+    if A.MAC: break                                                          # (one GPU, no choice)
     E["CUDA_VISIBLE_DEVICES"] = var; A.cards = lambda: have
     ok(A.read_gpu()["name"] == want and E.get("CUDA_VISIBLE_DEVICES", "") == then, ("card", var, E.get("CUDA_VISIBLE_DEVICES")))
 A.cards = real; E.pop("CUDA_VISIBLE_DEVICES", None); E.pop("CUDA_DEVICE_ORDER", None)
@@ -95,10 +96,15 @@ a.project["fixes"] = []
 a.render.state = ""; a.project["render"].update(finished=1)
 r = a.project["review"] = dict(old=str(T / "out.mp4"), new=str(T / "out (fixed).mp4"), all=[], done=[], gone=[])
 Path(r["old"]).write_bytes(b"old"); Path(r["new"]).write_bytes(b"new")
-h = open(r["old"], "rb"); F.keep(); ok(F.swapping, "swapping"); a.open(str(two)); ok(a.path == str(one), "not now"); F.swapping = False
+h = open(r["old"], "rb")
+if A.MAC:                                                                    # (there an open file can be replaced: play the busy one)
+    def busy(*x): raise PermissionError("in use")
+    real_, os.replace = os.replace, lambda x, y: busy() if str(y) == r["old"] and not h.closed else real_(x, y)
+F.keep(); ok(F.swapping, "swapping"); a.open(str(two)); ok(a.path == str(one), "not now"); F.swapping = False
 a.open(str(two)); a.project["review"] = dict(old="x", new="y"); wait(lambda: False, .6)
 ok(a.path == str(two) and a.project["review"] == dict(old="x", new="y") and not F.swapping and Path(r["new"]).exists(), "another video")
 h.close(); a.project.pop("review")
+if A.MAC: os.replace = real_
 a.open(str(one)); ok(Path(r["new"]).exists() and a.project.get("review"), "still there"); F.keep()
 ok(wait(lambda: not F.swapping, 5) and Path(r["old"]).read_bytes() == b"new" and not a.project.get("review"), "kept")
 
@@ -156,7 +162,7 @@ real, subprocess.Popen = subprocess.Popen, lambda c, **k: ran.append(c)
 a.project["render"] = dict(id="3", file=a.src, out=str(out), size=[640, 480], source=list(a.source()), settings=a._signature(), label="",
                            asked=a._signature(), finished=1)
 a.notices.clear()
-r.opened(); ok(r.state == "done", "finished line"); r.showFile(); ok(ran == [f'explorer /select,"{out}"'] and not a.notices, ("shown", ran))
+r.opened(); ok(r.state == "done", "finished line"); r.showFile(); ok(ran == [["/usr/bin/open", "-R", str(out)] if A.MAC else f'explorer /select,"{out}"'] and not a.notices, ("shown", ran))
 r.parts = []; a.player.right.cache.clear(); a.player.right.dec.let_go(out); out.unlink(); r.showFile()
 ok(len(ran) == 1 and "no longer" in a.notices["engine"] and r.state == "", "gone while open")
 r.opened(); ok(r.state == "" and not r.spec().get("seen"), "gone before"); subprocess.Popen = real; a.project.pop("render")

@@ -3,7 +3,7 @@
 The render writes, the window reads, nobody waits: a window that is too slow misses frames. The window says if it wants pictures
 at all and how large (toggle off, minimised or hidden: no copies are made). Frames are scaled to that size on the GPU first.
 """
-import hashlib, json, mmap, os, struct
+import hashlib, json, mmap, os, struct, sys
 from pathlib import Path
 
 SLOTS, PIXELS = 22, 1_200_000                     # pictures in the ring, most pixels per picture
@@ -29,7 +29,9 @@ def lock_name(folder):
 
 class Ring:
     def __init__(self, name):
-        self.m = mmap.mmap(-1, SIZE, tagname=name); self.tail = self._written()
+        if sys.platform == "darwin": import platform_mac; self.m = platform_mac.shared_memory(name, SIZE)
+        else: self.m = mmap.mmap(-1, SIZE, tagname=name)
+        self.tail = self._written()
 
     def _written(self): return struct.unpack_from("<q", self.m, 24)[0]
 

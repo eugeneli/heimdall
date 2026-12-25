@@ -115,7 +115,7 @@ Window {
         }
         Rectangle { visible: App.isOpen; width: 1; height: 26; color: Theme.line; anchors { verticalCenter: parent.verticalCenter; right: caps.left; rightMargin: 4 } }
         Row {
-            id: caps; anchors.right: parent.right
+            id: caps; anchors.right: parent.right; visible: Qt.platform.os !== "osx"; width: visible ? implicitWidth : 0      // (macOS draws its own)
             WinBtn { icon: "win_min"; hint: "Minimize"; onClicked: root.showMinimized() }
             WinBtn { icon: root.visibility === Window.Maximized ? "win_restore" : "win_max"; hint: root.visibility === Window.Maximized ? "Restore" : "Maximize"; onClicked: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized() }
             WinBtn { icon: "win_close"; hint: "Close"; danger: true; onClicked: root.close() }
@@ -299,7 +299,7 @@ Window {
             }
             Row {
                 id: sbr; y: 17; spacing: 8; anchors.right: parent.right
-                Btn { visible: root.going; icon: Render.awake ? "eye" : "eye_off"; primary: Render.awake; hint: Render.awake ? "Keeps the PC awake until the render is done" : "The PC may sleep, which pauses the render"; onClicked: Render.setAwake(!Render.awake) }
+                Btn { visible: root.going; icon: Render.awake ? "eye" : "eye_off"; primary: Render.awake; readonly property string pc: Qt.platform.os === "osx" ? "Mac" : "PC"; hint: Render.awake ? "Keeps the " + pc + " awake until the render is done" : "The " + pc + " may sleep, which pauses the render"; onClicked: Render.setAwake(!Render.awake) }
                 Btn { visible: root.going; icon: "live"; primary: root.rd.liveOn; hint: root.rd.liveOn ? "Live preview: on" : "Live preview: off"; onClicked: Render.setLive(!root.rd.liveOn) }
                 Btn { visible: root.rd.state === "running"; icon: App.marked ? "check" : "flag"; hint: App.marked ? "Marked to check later" : "Mark for fixing (M)"; onClicked: App.markSpot() }
                 Btn { visible: root.going; text: "Pause"; icon: "pause"; active: root.rd.state !== "pausing"; hint: "Frees the GPU. You can go on later, even after a restart."; onClicked: Render.pause() }

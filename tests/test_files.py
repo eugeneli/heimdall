@@ -136,7 +136,9 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
     w.pool, w.q_in, w.q_enc, w.err, w.conv_busy, w.fps, w.stall, w.stage, w.sn = queue.Queue(), queue.Queue(), queue.Queue(), None, 0.0, 30, 0., None, 0
     class Ev: synchronize = staticmethod(lambda: None)
     def bad(a): raise ValueError("broken frame")
-    w._frame = bad; [w.q_in.put((torch.zeros((8, 6, 4), dtype=torch.uint16), 8, Ev)) for _ in range(6)]
+    w._frame = bad; n = 8
+    if sys.platform == "darwin": w.bshape = 6, 4; n = torch.zeros((8, 6, 4), dtype=torch.uint16, device="mps")          # (there the frames themselves are queued)
+    [w.q_in.put((torch.zeros((8, 6, 4), dtype=torch.uint16), n, Ev)) for _ in range(6)]
     threading.Thread(target=w._conv, daemon=True).start(); got = []
     def upload():
         try: w._upload(torch.zeros((4, 6, 4), dtype=torch.uint16))
@@ -145,11 +147,12 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
     ok(got == ["broken frame"] and w.q_enc.get(timeout=5) is None, "converter")
 
     # the same for the moving-camera lock as a pass of its own
-    import mc_staticlock as MC
-    e = MC.Encoder.__new__(MC.Encoder); e.W, e.H, e.so, e.err, e.q = 64, 48, Broken(), None, queue.Queue(4)
-    e.th = threading.Thread(target=e._run, daemon=True); e.th.start()
-    def feed(): [e.q.put((torch.zeros((48, 64), dtype=torch.int16), Ev, (np.zeros((24, 32), np.uint16),) * 2)) for _ in range(12)]
-    th = threading.Thread(target=feed, daemon=True); th.start(); th.join(5); ok(not th.is_alive() and e.err.errno == 28, "lock encoder")
+    if sys.platform != "darwin":                                                 # (Triton: the Mac's lock has no pass of its own)
+        import mc_staticlock as MC
+        e = MC.Encoder.__new__(MC.Encoder); e.W, e.H, e.so, e.err, e.q = 64, 48, Broken(), None, queue.Queue(4)
+        e.th = threading.Thread(target=e._run, daemon=True); e.th.start()
+        def feed(): [e.q.put((torch.zeros((48, 64), dtype=torch.int16), Ev, (np.zeros((24, 32), np.uint16),) * 2)) for _ in range(12)]
+        th = threading.Thread(target=feed, daemon=True); th.start(); th.join(5); ok(not th.is_alive() and e.err.errno == 28, "lock encoder")
 
     # a new piece in a finished file fades out where it ends inside a shot
     film(T / "patch.mp4", 40); old = np.zeros((H * 3 // 2, W), np.uint16); P = [(100, 132, 140, str(T / "patch.mp4"))]
@@ -360,6 +363,15 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as T:
     class S(media.Sound):
         def _loud(s, y): z = super()._loud(y).copy(); made.append(z.tobytes()); last[0] = weakref.ref(z); return z
     real, media.ctypes = media.ctypes, NS(**{**vars(ctypes), "windll": NS(winmm=MM()), "memmove": move})
+    if sys.platform == "darwin":
+        import platform_mac as PM
+        class Speaker:                                                         # stands in for Core Audio
+            def __init__(s, *a): pass
+            def write(s, y, stopped): there.append(True); sent.append(y.tobytes()); return True
+            def seconds(s, r): return None
+            def played(s): return True
+            def close(s): pass
+        PM.Speaker = Speaker
     for gain in (.35, 1.0):
         for L in (there, sent, made): L.clear()
         s = S(f, 0., 0., gain); s.th.join(20); ok(len(sent) > 30 and all(there) and sent == made, ("sound blocks", gain, len(sent), there.count(False)))

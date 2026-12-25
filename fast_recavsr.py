@@ -644,3 +644,8 @@ def sl_median(rt, store, lo, hi):
         Y = (store.gpu(a, min(a + 65, hi), keep=False).float() @ rt.lw)[:, None]
         sub.append(_sl_pool(Y[1:] - Y[:-1], 4, F).abs()[:, :, ::4, ::4].flatten().cpu())
     return float(torch.cat(sub).median()) if sub else 0.0
+
+
+if sys.platform == "darwin":                         # Apple Silicon: the same three on Metal and the Neural Engine (mac/)
+    sys.path[:0] = [str(HERE / "mac"), str(HERE / "standalone")]
+    from mac_post import Post, Runtime, Writer

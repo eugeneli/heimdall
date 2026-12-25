@@ -14,6 +14,7 @@ if (HERE / "portable").exists():                                 # the release f
             with open(first_run.DATA / "app.log", "a", encoding="utf8") as f: f.write(f"\n--- {time.ctime()}\n"); traceback.print_exception(kind, e, tb, file=f)
         except OSError: pass
         if not STARTED:
+            if sys.platform == "darwin": import subprocess; subprocess.run(["/usr/bin/osascript", "-e", 'display alert "Heimdall could not start." message "Details are in data/app.log."']); return
             import ctypes; ctypes.windll.user32.MessageBoxW(None, "Heimdall couldn't start. Details are in data\\app.log.", "Heimdall", 0x10)
     sys.excepthook = crashed
 if LOCAL.exists():
@@ -65,6 +66,7 @@ def build(argv):
 def first():
     """one window per data folder: a second one would share its project files and the GPU. Shows the first one instead"""
     import ctypes, hashlib, app as A
+    if A.MAC: global ONE; ONE = A.PM.lock(A.DATA / "window.lock"); return ONE is not None        # (macOS itself brings an open app to the front)
     U, K = ctypes.windll.user32, ctypes.WinDLL("kernel32", use_last_error=True)
     name = "Local\\upscaler_window_" + hashlib.sha1(str(A.DATA.resolve()).lower().encode()).hexdigest()[:12]
     K.CreateMutexW(None, 0, name)
