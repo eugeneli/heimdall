@@ -1,6 +1,5 @@
 import QtQuick
 import Upscaler
-import "."
 
 Window {
     id: root
@@ -323,45 +322,21 @@ Window {
     Picker { z: 40; anchors { fill: parent; topMargin: head.height + 1 } visible: Fixer.info.state === "pick"; property bool isControl: true }
 
     // ------------------------------------------------------------ closing while a render runs
-    Rectangle {
-        id: leaving; z: 65; visible: false; anchors.fill: parent; color: "#b0000000"; property bool isControl: true      // (not a place to drag the window: gui/frame.py)
-        Keys.onEscapePressed: visible = false
-        MouseArea { anchors.fill: parent; hoverEnabled: true }
-        Rectangle {
-            anchors.centerIn: parent; width: 440; height: lc.height + 44; radius: 10; color: Theme.panel; border.width: 1; border.color: Theme.edge
-            Column {
-                id: lc; x: 22; y: 22; width: parent.width - 44; spacing: 14
-                Label { text: "A render is running"; font.pixelSize: 16; font.weight: Font.DemiBold }
-                Label { text: root.rd.state === "pausing" ? "Pausing..." : "It can go on without this window. Open the app again to see how far it is."; color: Theme.dim; width: parent.width; wrapMode: Text.Wrap }
-                Row {
-                    spacing: 8; anchors.right: parent.right
-                    Btn { text: "Cancel"; quiet: true; active: root.rd.state !== "pausing"; onClicked: leaving.visible = false }
-                    Btn { text: "Pause and close"; active: root.rd.state !== "pausing"; onClicked: Render.closing("pause") }
-                    Btn { visible: root.rd.state === "running"; text: "Keep rendering"; primary: true; onClicked: Render.closing("keep") }
-                }
-            }
-        }
+    Ask {
+        id: leaving; title: "A render is running"
+        text: root.rd.state === "pausing" ? "Pausing..." : "It can go on without this window. Open the app again to see how far it is."
+        Btn { text: "Cancel"; quiet: true; active: root.rd.state !== "pausing"; onClicked: leaving.visible = false }
+        Btn { text: "Pause and close"; active: root.rd.state !== "pausing"; onClicked: Render.closing("pause") }
+        Btn { visible: root.rd.state === "running"; text: "Keep rendering"; primary: true; onClicked: Render.closing("keep") }
     }
 
     // ------------------------------------------------------------ closing with work on a video
-    Rectangle {
-        id: saving; z: 65; visible: false; anchors.fill: parent; color: "#b0000000"; property string what; property bool isControl: true
-        Keys.onEscapePressed: visible = false
-        MouseArea { anchors.fill: parent; hoverEnabled: true; onWheel: e => e.accepted = true }
-        Rectangle {
-            anchors.centerIn: parent; width: 440; height: vc.height + 44; radius: 10; color: Theme.panel; border.width: 1; border.color: Theme.edge
-            Column {
-                id: vc; x: 22; y: 22; width: parent.width - 44; spacing: 14
-                Label { text: "Save your work?"; font.pixelSize: 16; font.weight: Font.DemiBold }
-                Label { text: saving.what + (Fixer.strip.state === "ready" ? " " + Fixer.strip.text + "." : "") + "\nYour original and finished videos are kept either way."; color: Theme.dim; width: parent.width; wrapMode: Text.Wrap }
-                Row {
-                    spacing: 8; anchors.right: parent.right
-                    Btn { text: "Cancel"; quiet: true; onClicked: saving.visible = false }
-                    Btn { text: "Delete work"; onClicked: { root.quitting = root.deleting = true; root.close() } }
-                    Btn { id: saveBtn; text: "Save"; primary: true; onClicked: { root.quitting = true; root.close() } }
-                }
-            }
-        }
+    Ask {
+        id: saving; property string what; title: "Save your work?"
+        text: what + (Fixer.strip.state === "ready" ? " " + Fixer.strip.text + "." : "") + "\nThis won't delete your original or finished videos."
+        Btn { text: "Cancel"; quiet: true; onClicked: saving.visible = false }
+        Btn { text: "Delete work"; onClicked: { root.quitting = root.deleting = true; root.close() } }
+        Btn { id: saveBtn; text: "Save"; primary: true; onClicked: { root.quitting = true; root.close() } }
     }
 
     // ------------------------------------------------------------ dropdown list

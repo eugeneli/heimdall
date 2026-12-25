@@ -1,9 +1,1 @@
 singleton Theme 1.0 Theme.qml
-Btn 1.0 Btn.qml
-Label 1.0 Label.qml
-Pane 1.0 Pane.qml
-Pic 1.0 Pic.qml
-SettingRow 1.0 SettingRow.qml
-SettingsPanel 1.0 SettingsPanel.qml
-Timeline 1.0 Timeline.qml
-LimitSlider 1.0 LimitSlider.qml

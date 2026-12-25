@@ -8,7 +8,7 @@ frame in the approved version, nearly lossless. When a fix goes into a video, th
 replaces are kept in before_<first>_<end>.mp4 (new_* until that video is accepted): undoing puts them back (raw_current.mp4, what the
 comparison showed, is the fallback). No torch at the top: the window's helpers import this too.
 """
-import json, os, sys, threading
+import json, os, sys
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -27,7 +27,8 @@ def feather_of(path, whole):
 def region_of(path, f, out):
     """x, y, w, h (even) that holds the box, its soft edge, and the wider soft edge of an undo, in all frames"""
     m = 2 * f + 4; lo = (path[:, :2] - path[:, 2:] / 2 - m).min(0); hi = (path[:, :2] + path[:, 2:] / 2 + m).max(0)
-    x0, y0 = (min(o - 16, max(0, int(v) // 2 * 2)) for v, o in zip(lo, out)); x1, y1 = (min(o, max(16, (int(np.ceil(v)) + 1) // 2 * 2)) for v, o in zip(hi, out))
+    x0, y0 = (min(o - 16, max(0, int(v) // 2 * 2)) for v, o in zip(lo, out))
+    x1, y1 = (min(o, max(16, (int(np.ceil(v)) + 1) // 2 * 2)) for v, o in zip(hi, out))
     return [x0, y0, max(16, x1 - x0), max(16, y1 - y0)]
 
 
@@ -39,7 +40,9 @@ class Clip:
         import av
         k = i - self.first
         if self.c is not None and self.at == k: return self.y
-        if self.c is None: self.c = av.open(self.path); self.v = self.c.streams.video[0]; self.v.thread_type = "AUTO"; self.fps = self.v.average_rate; self.at = None
+        if self.c is None:
+            self.c = av.open(self.path); self.v = self.c.streams.video[0]; self.v.thread_type = "AUTO"; self.fps = self.v.average_rate
+            self.at = None
         if self.at is None or not self.at < k <= self.at + 60:
             self.c.seek(round(Fraction(max(0, k)) / self.fps / self.v.time_base), stream=self.v, backward=True); self.it = self.c.decode(self.v)
         n = -1
@@ -56,10 +59,11 @@ class Clip:
 
 class Out:
     """a small H.264 10-bit writer for clips"""
-    def __init__(self, path, w, h, fps, crf, keyint=24):
+    def __init__(self, path, w, h, fps, crf):
         import av
-        self.av, self.c, self.n = av, av.open(str(path), "w"), 0; s = self.s = self.c.add_stream("libx264", rate=fps); s.width, s.height, s.pix_fmt = w, h, "yuv420p10le"
-        s.options = {"crf": str(crf), "preset": "veryfast", "x264-params": f"bframes=0:keyint={keyint}:colorprim=bt709:transfer=bt709:colormatrix=bt709"}
+        self.av, self.c, self.n = av, av.open(str(path), "w"), 0; s = self.s = self.c.add_stream("libx264", rate=fps)
+        s.width, s.height, s.pix_fmt = w, h, "yuv420p10le"
+        s.options = {"crf": str(crf), "preset": "veryfast", "x264-params": "bframes=0:keyint=24:colorprim=bt709:transfer=bt709:colormatrix=bt709"}
         cc = s.codec_context; cc.colorspace = cc.color_primaries = cc.color_trc = cc.color_range = 1
 
     def add(self, y):
@@ -96,17 +100,22 @@ def unwind(L, undo):
 
 def accept(folder, yes=True):
     """the video with this fix is the valid one now (or was thrown away)"""
-    for f in Path(folder).glob("new_*_*.mp4"): os.replace(f, f.with_name("before_" + f.name[4:])) if yes else f.unlink(missing_ok=True)
+    for f in Path(folder).glob("new_*_*.mp4"):
+        if yes: os.replace(f, f.with_name("before_" + f.name[4:]))
+        else: f.unlink(missing_ok=True)
 
 
 class Patch:
     """one fix in one version, ready to be blended into pictures"""
     def __init__(self, folder, version, undo=False, id=None):
-        d = json.loads((Path(folder) / "fix.json").read_text(encoding="utf8")); self.id, self.undo = id, undo; self.lo, self.hi, self.out = d["lo"], d["hi"], tuple(d["out"])
+        d = json.loads((Path(folder) / "fix.json").read_text(encoding="utf8")); self.id, self.undo = id, undo
+        self.lo, self.hi, self.out = d["lo"], d["hi"], tuple(d["out"])
         self.region, self.path, self.fade, self.f, self.whole = d["region"], np.array(d["path"], np.float32), d["fade"], d["feather"], d["whole"]
-        self.folder, self.version, self.rec = Path(folder), version, None; self.clip = Clip(self.folder / f"raw_{'current' if undo else version}.mp4", self.lo); self.before = []
+        self.folder, self.version, self.rec = Path(folder), version, None
+        self.clip = Clip(self.folder / f"raw_{'current' if undo else version}.mp4", self.lo); self.before = []
         if undo:                                        # the newest first: after a crash some frames were done twice
-            for f in sorted(self.folder.glob("before_*_*.mp4"), key=lambda f: -f.stat().st_mtime): a, b = map(int, f.stem.split("_")[1:]); self.before.append((a, b, Clip(f, a)))
+            for f in sorted(self.folder.glob("before_*_*.mp4"), key=lambda f: -f.stat().st_mtime):
+                a, b = map(int, f.stem.split("_")[1:]); self.before.append((a, b, Clip(f, a)))
 
     def picture(self, i):
         for a, b, c in self.before:
@@ -123,7 +132,8 @@ class Patch:
 
     def close(self):
         if self.rec: a, b, o, f = self.rec; self.rec = None; o.close(); os.replace(f, self.folder / f"new_{a}_{b}.mp4")
-        self.clip.close(); [c.close() for _, _, c in self.before]
+        self.clip.close()
+        for _, _, c in self.before: c.close()
 
     def mask(self, i):
         x0, y0, w, h = self.region; k = i - self.lo; t = 1.0
@@ -131,7 +141,8 @@ class Patch:
             if self.fade[0]: t = min(t, (k + 1) / (FADE + 1))
             if self.fade[1]: t = min(t, (self.hi - i) / (FADE + 1))
         if self.whole: return np.full((h, w), t, np.float32)
-        cx, cy, bw, bh = self.path[k]; x = np.maximum(np.abs(np.arange(w, dtype=np.float32) + x0 + .5 - cx) - bw / 2, 0); y = np.maximum(np.abs(np.arange(h, dtype=np.float32) + y0 + .5 - cy) - bh / 2, 0)
+        cx, cy, bw, bh = self.path[k]; x = np.maximum(np.abs(np.arange(w, dtype=np.float32) + x0 + .5 - cx) - bw / 2, 0)
+        y = np.maximum(np.abs(np.arange(h, dtype=np.float32) + y0 + .5 - cy) - bh / 2, 0)
         d = np.hypot(x[None], y[:, None]); d = np.maximum(d - self.f, 0) if self.undo else d           # an undo covers all that the fix touched
         m = np.clip(1 - d / self.f, 0, 1); return (t * m * m * (3 - 2 * m)).astype(np.float32)
 
@@ -141,11 +152,13 @@ class Patch:
 
     def blend_gpu(self, torch, i, y, fps):
         """the same on the GPU"""
-        x0, y0, w, h = self.region; H, W = y.shape[0] * 2 // 3, y.shape[1]; m, a = self.mask(i), self.picture(i); mc = m.reshape(h // 2, 2, w // 2, 2).mean((1, 3))
+        x0, y0, w, h = self.region; H, W = y.shape[0] * 2 // 3, y.shape[1]; m, a = self.mask(i), self.picture(i)
+        mc = m.reshape(h // 2, 2, w // 2, 2).mean((1, 3))
         Y = y[y0:y0 + h, x0:x0 + w]; C = y[H:].view(2, H // 2, W // 2)[:, y0 // 2:(y0 + h) // 2, x0 // 2:(x0 + w) // 2]
         self.keep(i, torch.cat([Y.to(torch.int32), C.to(torch.int32).reshape(h // 2, w)]).cpu().numpy().astype(np.uint16), fps)
         for p, q, k in ((Y, a[:h], m), (C, a[h:].reshape(2, h // 2, w // 2), mc)):
-            b = p.to(torch.int32).float(); q = torch.from_numpy(q.astype(np.float32)).to(y.device); p.copy_((b + torch.from_numpy(k).to(y.device) * (q - b) + .5).clamp_(0, 1023).to(torch.int32))
+            b = p.to(torch.int32).float(); q = torch.from_numpy(q.astype(np.float32)).to(y.device)
+            p.copy_((b + torch.from_numpy(k).to(y.device) * (q - b) + .5).clamp_(0, 1023).to(torch.int32))
 
 
 def splice(video, out, patches, first, crf, preset, tick=lambda done, total: None):
@@ -165,7 +178,8 @@ def splice(video, out, patches, first, crf, preset, tick=lambda done, total: Non
     todo, done, made = sum(e - s for s, e, _ in runs), 0, {}; tmp = [Path(str(out) + f".{s}.run.mp4") for s, _, _ in runs]
     try:
         for (s, e, t), f in zip(runs, tmp):
-            W = NS(av=av, w=w, h=h, fps=fps, preset=preset, crf=crf, pix_fmt="yuv420p10le"); c = av.open(str(video)); v = c.streams.video[0]; v.thread_type = "AUTO"; c.seek(t, stream=v, backward=True); n = s
+            W = NS(av=av, w=w, h=h, fps=fps, preset=preset, crf=crf); c = av.open(str(video)); v = c.streams.video[0]
+            v.thread_type = "AUTO"; c.seek(t, stream=v, backward=True); n = s
             R.Writer.open(W, f)
             try:
                 for fr in c.decode(v):
@@ -183,7 +197,8 @@ def splice(video, out, patches, first, crf, preset, tick=lambda done, total: Non
             finally: W.c.close(); c.close()
             if n != e: raise RuntimeError(f"frames {n} to {e} of {Path(video).name} can't be read")
             made[s] = (e, f)
-        c = av.open(str(video)); v = c.streams.video[0]; o = av.open(str(out), "w"); vo = U.video_copy_stream(o, v); extra = v.codec_context.extradata; end = n = 0
+        c = av.open(str(video)); v = c.streams.video[0]; o = av.open(str(out), "w"); vo = U.video_copy_stream(o, v)
+        extra = v.codec_context.extradata; end = n = 0
 
         def put(p, i): p.pts = p.dts = round(Fraction(i) / fps / p.time_base); p.stream = vo; o.mux(p)
         try:
@@ -209,7 +224,8 @@ def main(job):
     """the finished file with its fixes as a new file; the old one stays as it is"""
     import shutil, time
     ROOT = Path(__file__).resolve().parents[1]; sys.path.insert(0, str(ROOT)); import recavsr_util as U
-    J = json.loads(Path(job).read_text(encoding="utf8")); out = Path(J["out"]); a, b = out.with_name(out.stem + ".video.part.mp4"), out.with_name(out.stem + ".part.mp4"); last = [0.0]
+    J = json.loads(Path(job).read_text(encoding="utf8")); out = Path(J["out"])
+    a, b = out.with_name(out.stem + ".video.part.mp4"), out.with_name(out.stem + ".part.mp4"); last = [0.0]
     if J["codec"] == "av1": os.environ["RENDER_CODEC"], os.environ["SVT_CRF"] = "av1", str(J["crf"])
 
     import ctypes; ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)      # no sleep until this process ends
@@ -220,9 +236,11 @@ def main(job):
         old = Path(J["rendered"]); need = old.stat().st_size * 2.1
         if shutil.disk_usage(out.parent).free < need: raise OSError(f"not enough disk space: {need / 2 ** 30:.0f} GB are needed next to the video")
         for p in J["patches"]: accept(p["folder"], False)
-        n = U.packets(old); made = splice(old, a, [Patch(**p) for p in J["patches"]], J.get("first", 0), J["crf"], J["preset"], tick); send("progress", done=1, total=1)
+        n = U.packets(old); made = splice(old, a, [Patch(**p) for p in J["patches"]], J["first"], J["crf"], J["preset"], tick)
+        send("progress", done=1, total=1)
         info, scan = U.probe(J["source"]), U.scan(J["source"], Path(J["folder"]))
-        mode = U.add_audio(J["source"], a, b, scan["t0"] + J.get("first", 0) / float(info["fps"]), n / float(info["fps"]))          # the same sound again: copied, or encoded the same way
+        # the same sound again: copied, or encoded the same way
+        mode = U.add_audio(J["source"], a, b, scan["t0"] + J["first"] / float(info["fps"]), n / float(info["fps"]))
         if U.packets(b) != n: raise RuntimeError("the new file has the wrong length")
         os.replace(b, out); send("done", out=str(out), frames=made, audio=mode)
     except BaseException as e:
@@ -232,7 +250,6 @@ def main(job):
 
 
 if __name__ == "__main__":
-    sys.dont_write_bytecode = True; OUT = os.fdopen(os.dup(1), "w", encoding="utf8", buffering=1); os.dup2(2, 1); sys.stdout = sys.stderr
-    IN = os.fdopen(os.dup(0), "r", encoding="utf8"); _nul = os.open(os.devnull, os.O_RDONLY); os.dup2(_nul, 0)
-    def send(event, **kw): OUT.write(json.dumps(dict(event=event, **kw)) + "\n"); OUT.flush()
-    threading.Thread(target=lambda: (IN.read(), os._exit(0)), daemon=True).start(); main(sys.argv[1]); os._exit(0)
+    sys.dont_write_bytecode = True; sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from messages import end_with_window, send
+    end_with_window(); main(sys.argv[1]); os._exit(0)

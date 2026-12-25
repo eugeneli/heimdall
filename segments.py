@@ -27,8 +27,6 @@ def plan(start, end, cuts, seg):
         edges.append(end)
     segs = [dict(i=i, a=x, b=y) for i, (x, y) in enumerate(zip(edges[:-1], edges[1:]))]
     assert segs[0]["a"] == start and segs[-1]["b"] == end and all(s["b"] > s["a"] for s in segs)
-    assert all(p["b"] == q["a"] for p, q in zip(segs[:-1], segs[1:]))
-    assert sum(s["b"] - s["a"] for s in segs) == end - start
     return segs
 
 

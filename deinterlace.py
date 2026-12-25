@@ -44,7 +44,8 @@ def even(P, tb):
     import numpy as np
     d = np.diff(np.asarray(P)); d = d[d > 0]
     if not len(d): return None
-    x = (np.asarray(P) - int(P[0])) * float(tb); r = (len(P) - 1) / x[-1]; k = np.arange(len(P)); near = [(float(np.ptp(x * float(s) - k)), s) for s in STD if abs(float(s) - r) < .01 * r]
+    x = (np.asarray(P) - int(P[0])) * float(tb); r = (len(P) - 1) / x[-1]; k = np.arange(len(P))
+    near = [(float(np.ptp(x * float(s) - k)), s) for s in STD if abs(float(s) - r) < .01 * r]
     if near and (np.rint(x * float(min(near)[1])) == k).all(): return dict(fps=str(min(near)[1]), t0=int(P[0]), n=len(P))
     m = np.median(d); r = min(60.0, 1 / (float(d[np.abs(d - m) <= .25 * m].mean()) * float(tb))); s = min(STD, key=lambda x: abs(float(x) - r))
     fps = s if abs(float(s) - r) < .03 * r else Fraction(r).limit_denominator(1001)
@@ -102,7 +103,8 @@ class Packet:
 class Video:
     """the video stream with the new frame rate; anything else is the real stream's"""
     def __init__(self, v, k, fill=None):
-        self.__dict__.update(real=v, k=k, n=fill and fill["n"], rate=Fraction(fill["fps"] if fill else v.average_rate or v.guessed_rate or 25)); self.__dict__["half"] = round(1 / self.rate / v.time_base)
+        self.__dict__.update(real=v, k=k, n=fill and fill["n"], rate=Fraction(fill["fps"] if fill else v.average_rate or v.guessed_rate or 25))
+        self.__dict__["half"] = round(1 / self.rate / v.time_base)
 
     def __getattr__(self, n): return getattr(self.real, n)
     def __setattr__(self, n, x): setattr(self.real, n, x)
@@ -120,7 +122,9 @@ class Streams:
 class Container:
     def __init__(self, path):
         d = json.loads(Path(path).read_text(encoding="utf8")); self.c, self.k = real_open(d["file"]), 2 if d["mode"] == "double" else 1
-        self.args = f"mode={'send_field' if self.k == 2 else 'send_frame'}:parity={d['order']}:deint=all" if d["mode"] != "off" else None; self.fill = d.get("fill"); self.v = Video(self.c.streams.video[0], self.k, self.fill); self.sought = None; self.streams = Streams(self.c, self.v)
+        self.args = f"mode={'send_field' if self.k == 2 else 'send_frame'}:parity={d['order']}:deint=all" if d["mode"] != "off" else None
+        self.fill = d.get("fill"); self.v = Video(self.c.streams.video[0], self.k, self.fill); self.sought = None
+        self.streams = Streams(self.c, self.v)
 
     def __getattr__(self, n): return getattr(self.c, n)
     def __enter__(self): return self
@@ -202,7 +206,9 @@ class Container:
         tb = self.v.time_base
         for f, t in self._frames():
             if g is None:
-                g = av.filter.Graph(); b = g.add_buffer(width=f.width, height=f.height, format=f.format, time_base=self.v.real.time_base); x = g.add("bwdif", self.args) if self.args else g.add("null"); out = g.add("buffersink"); b.link_to(x); x.link_to(out); g.configure()
+                g = av.filter.Graph(); b = g.add_buffer(width=f.width, height=f.height, format=f.format, time_base=self.v.real.time_base)
+                x = g.add("bwdif", self.args) if self.args else g.add("null"); out = g.add("buffersink"); b.link_to(x); x.link_to(out)
+                g.configure()
             wait.append((t, f.colorspace, f.color_range)); f.pts, f.time_base = t, self.v.real.time_base; b.push(f); yield from pull()
         if g is not None: b.push(None); yield from pull()
 

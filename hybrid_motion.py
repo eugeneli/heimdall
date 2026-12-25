@@ -22,7 +22,7 @@ def shot_motion(src, a, b, cuts):
         g = f.reformat(width=max(16, f.width // 4), height=max(16, f.height // 4), format="gray").to_ndarray().astype(np.float32)
         if win is None: win = cv2.createHanningWindow(g.shape[::-1], cv2.CV_32F)
         if prev is not None and i not in cut:
-            (dx, dy), _ = cv2.phaseCorrelate(prev, g, win); sh[i] = 4 * float(np.hypot(dx, dy)) * f.width / (4 * g.shape[1])
+            (dx, dy), _ = cv2.phaseCorrelate(prev, g, win); sh[i] = float(np.hypot(dx, dy)) * f.width / g.shape[1]
         prev = g
     c.close()
     out = {}

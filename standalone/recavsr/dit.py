@@ -15,9 +15,6 @@ import torch.nn.functional as F
 
 import layers as L
 
-from .attention import full_attention, rotate_pairs, windowed_attention
-from .cache import KVCache
-
 TIMESTEP = 1000.0
 PATCH = 2  # tokens are 2x2 latent pixels: one per 32x32 RGB pixels
 PREFIX_LATENTS, BODY_LATENTS = 6, 2  # latent frames per block; the first block is longer
@@ -66,9 +63,6 @@ class FeedForward(nn.Module):
         self.net = nn.ModuleList([GELUProj(dim, inner, operation_settings), nn.Identity(),
                                   operation_settings["operations"].Linear(inner, dim, device=operation_settings["device"], dtype=operation_settings["dtype"])])
 
-    def forward(self, x):
-        return L.project(self.net[2], self.net[0].proj(x), gelu=True)
-
 
 class Block(nn.Module):
     def __init__(self, dim, ffn_dim, heads, eps, operation_settings):
@@ -81,48 +75,6 @@ class Block(nn.Module):
         self.ffn = FeedForward(dim, ffn_dim, operation_settings)
         self.norm3 = ops.LayerNorm(dim, eps, elementwise_affine=False)
         self.scale_shift_table = nn.Parameter(torch.empty(1, 6, dim, device=device, dtype=dtype))
-
-    def forward(self, x, cond, rope, history, positions, window, kernels):
-        """One block over the current planes; returns the hidden states and the spatially rotated K and V.
-
-        exact: the reference's op sequence (float32 norms, modulation and residual adds, each rounded separately).
-        fast: comfy-kitchen's fused adaln and rope kernels, the gated residual adds in the output projections'
-        epilogues, and a bigger attention tile; bf16 modulation, each value rounded once."""
-        shift, scale, gate, cshift, cscale, cgate = cond.modulation
-        heads = self.attn1.heads
-        span = rope.height * rope.width
-        attention = windowed_attention if rope.height > window[0] or rope.width > window[1] else full_attention
-        if kernels == "fast":
-            norm = L.ck.adaln(x, scale, shift, self.norm1.eps)
-        else:
-            norm = (self.norm1(x.float()) * (1 + scale) + shift).to(x.dtype)
-        q = self.attn1.norm_q(self.attn1.to_q(norm)).unflatten(2, (heads, -1))
-        k = self.attn1.norm_k(self.attn1.to_k(norm)).unflatten(2, (heads, -1))
-        v = self.attn1.to_v(norm).unflatten(2, (heads, -1))
-        if kernels == "fast":
-            rotation = rope.spatial_rotation(q.shape[1] // span)
-            q = L.ck.apply_rope1(q, rotation)
-            k = L.ck.apply_rope1(k, rotation)
-        else:
-            q = rotate_pairs(q.unflatten(1, (-1, span)), rope.spatial_cos, rope.spatial_sin).flatten(1, 2)
-            k = rotate_pairs(k.unflatten(1, (-1, span)), rope.spatial_cos, rope.spatial_sin).flatten(1, 2)
-        out = attention(q, k, v, *history, positions, rope.temporal_cos, rope.temporal_sin, rope.height, rope.width, *window, kernels).flatten(2)
-        if kernels == "fast":
-            x = L.project(self.attn1.to_out[0], out, onto=x, gain=gate)
-            norm = L.ck.adaln(x, *cond.norm2, self.norm2.eps)
-        else:
-            x = (x.float() + self.attn1.to_out[0](out) * gate).to(x.dtype)
-            norm = self.norm2(x.float()).to(x.dtype)
-        out = L.attend_tokens(self.attn2.norm_q(self.attn2.to_q(norm)), cond.cross_k, cond.cross_v, heads)
-        if kernels == "fast":
-            x = L.project(self.attn2.to_out[0], out, onto=x, gain=cond.ones)
-            norm = L.ck.adaln(x, cscale, cshift, self.norm3.eps)
-            x = L.project(self.ffn.net[2], self.ffn.net[0].proj(norm), gelu=True, onto=x, gain=cgate)
-        else:
-            x = x + self.attn2.to_out[0](out)
-            norm = (self.norm3(x.float()) * (1 + cscale) + cshift).to(x.dtype)
-            x = (x.float() + self.ffn(norm).float() * cgate).to(x.dtype)
-        return x, k, v
 
 
 class MLP(nn.Module):
@@ -154,49 +106,11 @@ class ConditionEmbedder(nn.Module):
         return temb, self.time_proj(F.silu(temb)).unflatten(2, (6, -1)), self.text_embedder(context)
 
 
-class ConvState:
-    """Temporal history of one strided causal convolution over a streamed video."""
-
-    def __init__(self):
-        self.history = None
-        self.seen = 0
-
-
-def causal_conv(conv, x, state):
-    """Run a strided causal Conv3d on a consecutive chunk, emitting the outputs the chunk completes.
-    The first frame is replicated backwards in time, as in the whole-video forward."""
-    kernel, stride = conv.kernel_size[0], conv.stride[0]
-    next_end = -(-state.seen // stride) * stride
-    last_end = (state.seen + x.shape[2] - 1) // stride * stride
-    if state.history is None:
-        combined, start = x, state.seen
-    else:
-        combined, start = torch.cat((state.history, x), 2), state.seen - state.history.shape[2]
-    needed = next_end - (kernel - 1)
-    inp = combined[:, :, max(needed, 0) - start:last_end - start + 1]
-    if needed < 0:
-        inp = torch.cat((combined[:, :, :1].expand(-1, -1, -needed, -1, -1), inp), 2)
-    state.history = combined[:, :, -(kernel - 1):].clone()
-    state.seen += x.shape[2]
-    return conv(inp) if last_end >= next_end else None  # a short chunk may complete no output yet
-
-
 class ChannelRMSNorm(nn.Module):
     def __init__(self, dim, eps, device, dtype):
         super().__init__()
         self.weight = nn.Parameter(torch.empty(dim, 1, 1, 1, device=device, dtype=dtype))
         self.eps = eps
-
-    def forward(self, x):
-        y = x.float()
-        y = y * torch.rsqrt(y.square().mean(dim=1, keepdim=True) + self.eps)
-        return (y * self.weight.to(x.device)).to(x.dtype)
-
-
-class LQProjState:
-    def __init__(self):
-        self.conv1 = ConvState()
-        self.conv2 = ConvState()
 
 
 class LQProj(nn.Module):
@@ -212,47 +126,26 @@ class LQProj(nn.Module):
         self.norm2 = ChannelRMSNorm(hidden2, 1e-6, device, dtype)
         self.out_proj = ops.Linear(hidden2, dim, device=device, dtype=dtype)
 
-    chunk = 0  # input frames per pass, 0 for the whole block
-
-    def forward(self, video, state):
-        # causal along time, so a few frames at a time give the same tokens with a fraction of the full-size maps
-        step = self.chunk or video.shape[2]
-        out = [y for i in range(0, video.shape[2], step) if (y := self._forward(video[:, :, i:i + step], state)) is not None]
-        return out[0] if len(out) == 1 else torch.cat(out, 1)
-
-    def _forward(self, video, state):
-        b, c, t, h, w = video.shape
-        x = video.view(b, c, t, h // 16, 16, w // 16, 16).permute(0, 1, 4, 6, 2, 3, 5).reshape(b, c * 256, t, h // 16, w // 16)
-        x = causal_conv(self.conv1, x, state.conv1)
-        if x is None:
-            return None
-        x = causal_conv(self.conv2, F.silu(self.norm1(x)), state.conv2)
-        if x is None:
-            return None
-        return self.out_proj(F.silu(self.norm2(x)).flatten(2).transpose(1, 2))
-
 
 class BlockConditioning:
-    """What the fixed timestep and prompt give one block every step: modulation, cross-attention K/V and, for the
-    fast kernels, the modulation in the model dtype, the affine norm as a modulation and a unit residual scale."""
+    """What the fixed timestep and prompt give one block every step: modulation, cross-attention K/V,
+    the affine norm as a modulation and a unit residual scale, all in the model dtype."""
 
-    def __init__(self, block, timestep_proj, context, kernels):
+    def __init__(self, block, timestep_proj, context):
         device, dtype = context.device, context.dtype
         table = block.scale_shift_table.to(device, torch.float32)
-        self.modulation = tuple(part.squeeze(2) for part in (table.unsqueeze(0) + timestep_proj.float()).chunk(6, dim=2))
+        self.modulation = tuple(part.squeeze(2).to(dtype) for part in (table.unsqueeze(0) + timestep_proj.float()).chunk(6, dim=2))
         self.cross_k = block.attn2.norm_k(block.attn2.to_k(context))
         self.cross_v = block.attn2.to_v(context)
-        if kernels == "fast":
-            self.modulation = tuple(part.to(dtype) for part in self.modulation)
-            weight = block.norm2.weight.to(device, torch.float32)
-            self.norm2 = ((weight - 1).to(dtype), block.norm2.bias.to(device, dtype))
-            self.ones = torch.ones_like(self.norm2[1])
+        weight = block.norm2.weight.to(device, torch.float32)
+        self.norm2 = ((weight - 1).to(dtype), block.norm2.bias.to(device, dtype))
+        self.ones = torch.ones_like(self.norm2[1])
 
 
 class Conditioning:
-    def __init__(self, model, context, kernels):
+    def __init__(self, model, context):
         temb, timestep_proj, context = model.condition_embedder(torch.tensor([TIMESTEP], device=context.device), context)
-        self.blocks = [BlockConditioning(block, timestep_proj, context, kernels) for block in model.blocks]
+        self.blocks = [BlockConditioning(block, timestep_proj, context) for block in model.blocks]
         table = model.scale_shift_table.to(context.device)
         self.head = tuple(part.squeeze(2) for part in (table.unsqueeze(0) + temb.unsqueeze(2)).chunk(2, dim=2))
 
@@ -271,27 +164,3 @@ class ReCaVSRTransformer(nn.Module):
         self.scale_shift_table = nn.Parameter(torch.empty(1, 2, dim, device=device, dtype=dtype))
         self.lq_proj = LQProj(dim, *lq_hidden, operation_settings)
         self.sr_proj = operations.Linear(dim, dim, device=device, dtype=dtype)
-
-    def new_caches(self, storage=None):
-        return [KVCache(action, ROUTER["initial"], ROUTER["stride"], ROUTER["anchors"], storage) for action in ROUTER["actions"]]
-
-    def forward(self, noise, lq, recycle, start, conditioning, rope, caches, lq_state, window, kernels):
-        """One block: noise [1, C, T, h, w] float32, lq [1, 3, frames, 16h, 16w] and recycle [1, C, T, h, w] in the
-        model dtype. Returns the block's latents in float32."""
-        frames, h, w = noise.shape[2:]
-        hidden = self.patch_embedding(noise.to(self.dtype)).flatten(2).transpose(1, 2)
-        hidden = hidden + self.lq_proj(lq, lq_state)
-        hidden = hidden + self.sr_proj(self.patch_embedding(recycle).flatten(2).transpose(1, 2))
-        origin, positions = rope.positions(start, frames)
-        like = hidden.unflatten(2, (self.heads, -1))
-        for block, cache, cond in zip(self.blocks, caches, conditioning.blocks):
-            hidden, k, v = block(hidden, cond, rope, cache.history(like, origin), positions, window, kernels)
-            cache.commit(k, v, frames, start)
-        shift, scale = conditioning.head
-        if kernels == "fast":
-            hidden = self.proj_out(L.ck.adaln(hidden, scale, shift, self.norm_out.eps))
-        else:
-            hidden = self.proj_out((self.norm_out(hidden.float()) * (1 + scale) + shift).to(self.dtype))
-        prediction = hidden.reshape(1, frames, h // PATCH, w // PATCH, 1, PATCH, PATCH, -1)
-        prediction = prediction.permute(0, 7, 1, 4, 2, 5, 3, 6).flatten(6, 7).flatten(4, 5).flatten(2, 3)
-        return noise - prediction.float()

@@ -1,6 +1,6 @@
 """Pose trigger for the hybrid upscaler: finds heads the Windows face detector misses (tiny people in wide shots, faces
 under hair, behind a leg, turned away a little) with a person-keypoint model (torchvision Keypoint R-CNN, BSD, weights
-in the torch hub cache, 226 MB). Every EVERY-th frame; one GPU pass of its own (~15 min per movie, 1.5 GB), run before
+in the torch hub cache, 226 MB). Every EVERY-th frame; one GPU pass of its own (~6 min per movie, 3.8 GB), run before
 the render.
 
   python -I hybrid_pose.py SOURCE OUT.json [--start A --end B]
@@ -71,7 +71,8 @@ def ensure(src, a=0, b=None, gpu=True):
     else:
         if not gpu: return None
         p = D / (f"pose_{key}.json" if a == 0 and b is None else f"pose_{key}_{a}_{b}.json")
-        subprocess.run([sys.executable, "-I", str(HERE / "hybrid_pose.py"), str(src), str(p), "--start", str(a)] + (["--end", str(b)] if b is not None else []), check=True)
+        subprocess.run([sys.executable, "-I", str(HERE / "hybrid_pose.py"), str(src), str(p), "--start",
+                        str(a)] + (["--end", str(b)] if b is not None else []), check=True)
         d = json.loads(p.read_text())
     return {int(k): v for k, v in d["heads"].items() if int(k) >= a and (b is None or int(k) < b)}
 
@@ -92,6 +93,7 @@ def merge(idx, F, heads, hi=60):
 
 if __name__ == "__main__":
     import argparse
-    ap = argparse.ArgumentParser(); ap.add_argument("source"); ap.add_argument("out"); ap.add_argument("--start", type=int, default=0); ap.add_argument("--end", type=int)
+    ap = argparse.ArgumentParser(); ap.add_argument("source"); ap.add_argument("out"); ap.add_argument("--start", type=int, default=0)
+    ap.add_argument("--end", type=int)
     q = ap.parse_args(); t = time.time(); d = run(q.source, q.start, q.end, q.out)
     print(f"pose: {len(d['heads'])} frames with heads, {time.time() - t:.0f} s, peak {d['peak_gb']} GB", flush=True)

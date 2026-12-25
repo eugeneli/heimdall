@@ -156,7 +156,8 @@ def too_large(sw, sh, limit, skip=False, top=0.0):
         off = skip and not fits(*S[0], top, (sw, sh), True); gb = math.ceil(least_gb(*S[0], (sw, sh), skip and not off) * 10 - 1e-6) / 10
         return f"This video needs a memory limit of at least {gb:.1f} GB. Raise it in Settings" + (" and turn off Skip frames." if off else ".")
     need = card_needed(*S[0], (sw, sh), skip)
-    return f"This video is too large for the model on this GPU: {sw}x{sh} needs " + (f"a GPU with about {need} GB." if need else "more memory than any GPU has.")
+    return f"This video is too large for the model on this GPU: {sw}x{sh} needs " + (f"a GPU with about {need} GB." if need
+                                                                                     else "more memory than any GPU has.")
 
 
 def _thin(L, step):
@@ -167,15 +168,15 @@ def _thin(L, step):
     return out
 
 
-def size_options(sw, sh, limit, learned=(), smaller=5, larger=3, skip=False):
+def size_options(sw, sh, limit, learned=(), skip=False):
     """dropdown entries, suggested first, then smaller ones, then larger: dicts w, h, peak_gb, fits, suggested, low_scale, needs"""
     best = suggest(sw, sh, limit, learned, skip)
     if best is None: return []
     S = shapes(sw, sh, 1, MAX_LISTED_SCALE)
-    down = _thin([best] + [s for s in reversed(S) if s[0] < best[0]], 1.09)[1:smaller + 1]
+    down = _thin([best] + [s for s in reversed(S) if s[0] < best[0]], 1.09)[1:6]
     up = [s for s in S if s[0] > best[0]]
     ok = [s for s in up if fits(*s, limit, (sw, sh), skip)]; no = [s for s in up if s not in ok]
-    up = _thin([best] + ok, 1.09)[1:larger + 1] + _thin(no, 1.12)[:2]
+    up = _thin([best] + ok, 1.09)[1:4] + _thin(no, 1.12)[:2]
     def entry(s):
         f = fits(*s, limit, (sw, sh), skip)
         return dict(w=s[0], h=s[1], peak_gb=round(peak_gb(*s, limit, learned, (sw, sh), skip), 2), fits=f, suggested=s == best,

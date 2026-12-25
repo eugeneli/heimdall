@@ -6,6 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import Property, QObject, Qt, QTimer, Signal, Slot
 
 import fixes as X, media
+from live import read_json
 from player import Side
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +26,8 @@ class Loop(QObject):
     def open(self, files, n, fps):
         self.close(); self.n, self.fps, self.f = n, float(fps), 0
         for p in files:
-            i = media.probe(p); c = media.Clip(p, media.Index(i["t0"], i["tb"], fps, n)); s = Side(self._ready, lambda t: None); s.clip_at = lambda f, c=c: (c, 0, n - 1); self.sides.append(s); self.clips.append(c)
+            i = media.probe(p); c = media.Clip(p, media.Index(i["t0"], i["tb"], fps, n)); s = Side(self._ready, lambda t: None)
+            s.clip_at = lambda f, c=c: (c, 0, n - 1); self.sides.append(s); self.clips.append(c)
 
     def close(self):
         self.on = False; self.timer.stop()
@@ -37,7 +39,7 @@ class Loop(QObject):
 
     def _fit(self):
         new = False
-        for s, c in zip(self.sides, self.clips):
+        for s in self.sides:
             if s.pane is None or s.pane.width() < 8 or s.pane.height() < 8 or s.pane.window() is None: continue
             r = s.pane.window().devicePixelRatio(); z = (round(s.pane.width() * r / 2) * 2, round(s.pane.height() * r / 2) * 2)
             if s.size != z: s.size = z; s.cache.clear(); new = True
@@ -46,7 +48,9 @@ class Loop(QObject):
     def _from(self, f):
         self.f = f; self.begun = False
         for s, c in zip(self.sides, self.clips):
-            if s.size[0] > 2: s.dec.play(c, f, s.size, self.n - 1) if self.on else s.dec.seek(c, f, s.size)
+            if s.size[0] <= 2: continue
+            if self.on: s.dec.play(c, f, s.size, self.n - 1)
+            else: s.dec.seek(c, f, s.size)
         self.timer.start(5)
 
     def _show(self, f):
@@ -60,7 +64,9 @@ class Loop(QObject):
 
     def _tick(self):
         if not self.sides: return
-        if not self.on: [s.collect() for s in self.sides]; self._show(self.f); return
+        if not self.on:
+            for s in self.sides: s.collect()
+            self._show(self.f); return
         pos = self.f if not self.begun else (time.perf_counter() - self.t0) * self.fps; f = int(pos)
         if f >= self.n: self._from(0); return
         for s in self.sides: s.collect(f + 1)
@@ -91,10 +97,11 @@ class Fixer(QObject):
 
     def __init__(self, app):
         super().__init__(app); self.app, self.loop = app, Loop(); self.state, self.helper, self.p, self.clicks, self.swapping = "", None, None, 0, False
-        self.keys, self.path, self.faces, self.lost, self.whole_, self.waiting, self.lo, self.hi, self.len_, self.asked, self.last_faces = {}, None, [], None, False, False, 0, 0, 1, None, -1
-        self.made, self.picked, self.part, self.offered = {}, 0, 0.0, set()
+        self._clear(); self.lo, self.hi, self.len_ = 0, 0, 1
+        self.made, self.picked, self.part = {}, 0, 0.0
         self.look = QTimer(self); self.look.setSingleShot(True); self.look.setInterval(350); self.look.timeout.connect(self._faces)
-        self.listChanged.connect(self.hereChanged); self.was = None; app.player.frameChanged.connect(self._moved); app.previewsChanged.connect(self.stripChanged); app.render.changed.connect(self.stripChanged)
+        self.listChanged.connect(self.hereChanged); self.was = None; app.player.frameChanged.connect(self._moved)
+        app.previewsChanged.connect(self.stripChanged); app.render.changed.connect(self.stripChanged)
 
     @property
     def fixes(self): return self.app.project.setdefault("fixes", [])
@@ -106,7 +113,9 @@ class Fixer(QObject):
 
     def _keep(self, m):
         for x in [x for x in self.kept if m["lo"] <= x["lo"] and x["hi"] <= m["hi"]]: self.kept.remove(x); self._drop(x["id"])
-        self.kept.append(dict({k: m[k] for k in ("id", "lo", "hi", "versions", "aspect", "already", "asked")}, out=list(m["asked"]["output"]), version="current", applied=False, undo=False)); self.app.save()
+        self.kept.append(dict({k: m[k] for k in ("id", "lo", "hi", "versions", "aspect", "already", "asked")},
+                              out=list(m["asked"]["output"]), version="current", applied=False, undo=False))
+        self.app.save()
 
     def folder(self, id): return self.app.dir / "fixes" / id
 
@@ -132,7 +141,9 @@ class Fixer(QObject):
         """a question for the box follower, which is started if it isn't there"""
         from app import Process
         a = self.app
-        if self.helper is None: self.helper = Process([ROOT / "gui" / "follow.py", a.src, a.dir / "index.npy"], a.dir / "follow.log"); self.helper.message.connect(self._heard)
+        if self.helper is None:
+            self.helper = Process([ROOT / "gui" / "follow.py", a.src, a.dir / "index.npy"], a.dir / "follow.log")
+            self.helper.message.connect(self._heard)
         if m: self.helper.send(**m)
 
     def _clear(self):
@@ -157,11 +168,13 @@ class Fixer(QObject):
         self.swapping = False; self.listChanged.emit()
 
     def _shot(self, f):
-        E = [0] + [c for c in self.app.cuts or [] if 0 < c < self.app.info["frames"]] + [self.app.info["frames"]]; return max(x for x in E if x <= f), min(x for x in E if x > f)
+        E = [0] + [c for c in self.app.cuts or [] if 0 < c < self.app.info["frames"]] + [self.app.info["frames"]]
+        return max(x for x in E if x <= f), min(x for x in E if x > f)
 
     def _range(self, f):
         a, b = self._shot(f); n = round(LENGTHS[self.len_][0] * float(self.app.info["fps"]))
-        if self.len_ == len(LENGTHS) - 1: self.lo, self.hi = (a, b) if b - a <= n else (max(a, min(f - n // 2, b - n)), min(b, max(a, min(f - n // 2, b - n)) + n))
+        if self.len_ == len(LENGTHS) - 1:
+            self.lo, self.hi = (a, b) if b - a <= n else (max(a, min(f - n // 2, b - n)), min(b, max(a, min(f - n // 2, b - n)) + n))
         else: self.lo, self.hi = f, min(b, f + n)
         if self.hi - self.lo < LEAST: self.lo = max(a, self.hi - LEAST); self.hi = min(b, max(self.hi, self.lo + LEAST))
 
@@ -176,7 +189,8 @@ class Fixer(QObject):
 
     def _faces(self):
         f = self.app.player.target
-        if self.state == "draw" and not self.keys and not self.whole_ and f != self.last_faces: self.faces = []; self.boxChanged.emit(); self.last_faces = f; self._ask(cmd="faces", id=f, frame=f)
+        if self.state == "draw" and not self.keys and not self.whole_ and f != self.last_faces:
+            self.faces = []; self.boxChanged.emit(); self.last_faces = f; self._ask(cmd="faces", id=f, frame=f)
 
     def _scale(self): i = self.app.info; return i["raw_w"], i["raw_h"]
 
@@ -186,7 +200,9 @@ class Fixer(QObject):
         if self.state != "draw": return
         W, H = self._scale(); f = self.app.player.target; x, y, w, h = x * W, y * H, max(w * W, 12), max(h * H, 12)
         if self.whole_ or self._here() is None: self.keys, self.path = {}, None; self.whole_ = False; self._range(f)
-        self.keys[f] = [x + w / 2, y + h / 2, w, h]; self.path = self.path if self.path is not None else [self.keys[f]] * (self.hi - self.lo); self.path[f - self.lo] = self.keys[f]; self._follow()
+        self.keys[f] = [x + w / 2, y + h / 2, w, h]
+        self.path = self.path if self.path is not None else [self.keys[f]] * (self.hi - self.lo); self.path[f - self.lo] = self.keys[f]
+        self._follow()
 
     @Slot(int)
     def pickFace(self, k):
@@ -199,9 +215,10 @@ class Fixer(QObject):
         self.clicks += 1; self.keys, self.path, self.lost, self.whole_, self.waiting = {}, None, None, True, False; self.changed.emit(); self.boxChanged.emit()
 
     @Slot(int)
-    def setLength(self, k): self.len_ = k; self._trim(*self._new(k))
+    def setLength(self, k): self.len_ = k; self._trim(*self._new_range())
 
-    def _new(self, k):
+    def _new_range(self):
+        """(first, end) with the length chosen now, without changing anything"""
         was = self.lo, self.hi; self._range(self.app.player.target if not self.keys else min(self.keys)); r = self.lo, self.hi; self.lo, self.hi = was; return r
 
     def _trim(self, lo, hi):
@@ -212,11 +229,14 @@ class Fixer(QObject):
             if g == f: K[f] = b
             elif g not in self.keys and self.path and self.lo <= g < self.hi: K.setdefault(g, self.path[g - self.lo])
         if self.keys and not K: self.path = None; self.app.notice("engine", "Draw the box again in this range.")
-        self.path = [self.path[min(max(f, self.lo), self.hi - 1) - self.lo] for f in range(lo, hi)] if self.path and K else None; self.lo, self.hi, self.keys = lo, hi, K
-        self._follow() if K else (self.changed.emit(), self.boxChanged.emit())
+        self.path = [self.path[min(max(f, self.lo), self.hi - 1) - self.lo] for f in range(lo, hi)] if self.path and K else None
+        self.lo, self.hi, self.keys = lo, hi, K
+        if K: self._follow()
+        else: self.changed.emit(); self.boxChanged.emit()
 
     def _follow(self):
-        self.clicks += 1; self.waiting = True; self.lost = None; self._ask(cmd="follow", id=self.clicks, lo=self.lo, hi=self.hi, keys=self.keys); self.changed.emit(); self.boxChanged.emit()
+        self.clicks += 1; self.waiting = True; self.lost = None
+        self._ask(cmd="follow", id=self.clicks, lo=self.lo, hi=self.hi, keys=self.keys); self.changed.emit(); self.boxChanged.emit()
 
     def _heard(self, p, m):
         if p is not self.helper: return
@@ -228,7 +248,9 @@ class Fixer(QObject):
         elif e == "path" and m["id"] == self.clicks: self.path, self.lost, self.waiting = m["path"], m["lost"], False
         elif e in ("failed", "ended"):
             if e == "ended": self._end()
-            if e == "ended" or m.get("cmd") == "follow": self.waiting = False; self.path = None; self.keys = {}; self.app.notice("engine", f"The box could not be followed. Details are in {self.app.dir / 'follow.log'}.")
+            if e == "ended" or m.get("cmd") == "follow":
+                self.waiting = False; self.path = None; self.keys = {}
+                self.app.notice("engine", f"The box could not be followed. Details are in {self.app.dir / 'follow.log'}.")
         self.changed.emit(); self.boxChanged.emit()
 
     def _box(self):
@@ -239,7 +261,9 @@ class Fixer(QObject):
         W, H = self._scale(); x, y, w, h = self.path[f - self.lo]; return dict(ok=True, x=(x - w / 2) / W, y=(y - h / 2) / H, w=w / W, h=h / H)
 
     box = Property("QVariantMap", _box, notify=boxChanged)
-    faceList = Property("QVariantList", lambda s: [dict(x=(x - .65 * z) / s._scale()[0], y=(y - .75 * z) / s._scale()[1], w=1.3 * z / s._scale()[0], h=1.5 * z / s._scale()[1]) for x, y, z in s.faces] if s.state == "draw" and not s.keys and not s.whole_ else [], notify=boxChanged)
+    faceList = Property("QVariantList", lambda s: [dict(x=(x - .65 * z) / s._scale()[0], y=(y - .75 * z) / s._scale()[1],
+                                                        w=1.3 * z / s._scale()[0], h=1.5 * z / s._scale()[1]) for x, y, z in s.faces]
+                        if s.state == "draw" and not s.keys and not s.whole_ else [], notify=boxChanged)
 
     # ============================================================ making the versions
     def _asked(self):
@@ -264,26 +288,37 @@ class Fixer(QObject):
     def _shown(self, ok):
         """the preview this fix needs is ready, or not"""
         b = self._base() if ok else None
-        if b is None and ok: b = next((p for p in reversed(self.app.project["previews"]) if p["lo"] <= self.lo and p["hi"] >= self.hi), None)       # at a smaller AI size
+        # at a smaller AI size
+        if b is None and ok:
+            b = next((p for p in reversed(self.app.project["previews"]) if p["lo"] <= self.lo and p["hi"] >= self.hi), None)
         if b is None: self.state = "draw"; self.changed.emit(); self.boxChanged.emit(); return
         self._send(b)
 
     def _send(self, b, remake=None):
         from app import PREVIEW_KEYS
-        a = self.app; i = a.info; n = a.project["fix_count"] = a.project.get("fix_count", 0) + 1; id = f"fix_{n:04d}"; W, H = self._scale(); r = [i["w"] / W, i["h"] / H] * 2
-        P = [[v * k for v, k in zip(p, r)] for p in self.path] if not self.whole_ else [[i["w"] / 2, i["h"] / 2, i["w"], i["h"]]] * (self.hi - self.lo); E = [0] + [c for c in a.cuts or []] + [i["frames"]]
+        a = self.app; i = a.info; n = a.project["fix_count"] = a.project.get("fix_count", 0) + 1; id = f"fix_{n:04d}"; W, H = self._scale()
+        r = [i["w"] / W, i["h"] / H] * 2
+        if self.whole_: P = [[i["w"] / 2, i["h"] / 2, i["w"], i["h"]]] * (self.hi - self.lo)
+        else: P = [[v * k for v, k in zip(p, r)] for p in self.path]
+        E = [0] + [c for c in a.cuts or []] + [i["frames"]]
         s = self._render().get("settings"); st = {k: (s or {}).get(k, a.value(k)) for k in PREVIEW_KEYS}; st["output"] = b["asked"]["output"]
         self.made = dict(id=id, base=b, lo=self.lo, hi=self.hi, asked=b["asked"], remake=remake); f = Path(b["file"]); f = f if f.is_absolute() else a.dir / f
-        a._engine_job(dict(cmd="fix", file=a.src, index=str(a.dir / "index.npy"), total=i["frames"], lo=self.lo, hi=self.hi, path=P, whole=self.whole_, edges=[x for x in E if x in (self.lo, self.hi)], base=dict(file=str(f), first=b["first"]),
-                           size=b["size"] if "size" in b else b["asked"]["size"], output=st["output"], settings=st, work=str(a.dir / "work"), out=str(self.folder(id))), b["asked"]["size"], self._ready)
+        job = dict(cmd="fix", file=a.src, index=str(a.dir / "index.npy"), total=i["frames"], lo=self.lo, hi=self.hi, path=P, whole=self.whole_,
+                   edges=[x for x in E if x in (self.lo, self.hi)], base=dict(file=str(f), first=b["first"]),
+                   size=b["size"] if "size" in b else b["asked"]["size"], output=st["output"], settings=st, work=str(a.dir / "work"),
+                   out=str(self.folder(id)))
+        a._engine_job(job, b["asked"]["size"], self._ready)
 
     def _ready(self, ok, m=None):
         if self.made.get("remake"): self._remade(ok, m); return
         if not ok:
             if self.made: self._drop(self.made["id"])
             self.made = {}; self.state = "draw"; self.changed.emit(); self.boxChanged.emit(); return
-        d = self.folder(self.made["id"]); self.made.update(versions=m["versions"], already=m["upright_already"], aspect=m["size"][0] / m["size"][1]); self.loop.open([d / f"view_{v}.mp4" for v in ["original"] + m["versions"]], self.hi - self.lo, self.app.info["fps"])
-        self.picked = m["versions"].index("upright") if "upright" in m["versions"] else 0; self.state = "pick"; self.changed.emit(); self.boxChanged.emit(); self.loop.toggle()
+        d = self.folder(self.made["id"])
+        self.made.update(versions=m["versions"], already=m["upright_already"], aspect=m["size"][0] / m["size"][1])
+        self.loop.open([d / f"view_{v}.mp4" for v in ["original"] + m["versions"]], self.hi - self.lo, self.app.info["fps"])
+        self.picked = m["versions"].index("upright") if "upright" in m["versions"] else 0; self.state = "pick"; self.changed.emit()
+        self.boxChanged.emit(); self.loop.toggle()
 
     # ============================================================ picking one
     @Slot(int, QObject)
@@ -296,15 +331,20 @@ class Fixer(QObject):
     @Slot()
     def use(self):
         if self.state != "pick": return
-        a, m = self.app, self.made; v = m["versions"][self.picked]; id = m["id"]; self.loop.close()
+        m = self.made; v = m["versions"][self.picked]; id = m["id"]; self.loop.close()
         if m.get("again"): self._again(m["again"], v); return
         if v == "current": self._keep(m); self._end(); self.listChanged.emit(); return
-        self._take(dict(id=id, lo=m["lo"], hi=m["hi"], version=v, out=list(m["asked"]["output"]), applied=False, undo=False, versions=m["versions"], aspect=m["aspect"], already=m["already"], asked=m["asked"])); self._taken()
+        self._take(dict(id=id, lo=m["lo"], hi=m["hi"], version=v, out=list(m["asked"]["output"]), applied=False, undo=False,
+                        versions=m["versions"], aspect=m["aspect"], already=m["already"], asked=m["asked"]))
+        self._taken()
 
     def _take(self, x):
         """a fix goes in the list, its picture becomes a preview. The clips of all versions stay: the comparison can be opened again"""
-        a = self.app; k = a.project["count"] = a.project.get("count", 0) + 1; name = f"preview_{k:04d}.mp4"; f = a.info["fps"]; self._same(self.folder(x["id"]) / f"full_{x['version']}.mp4", a.dir / name); x["made"] = int(time.time()); self.fixes.append(x)
-        a.project["previews"].append(dict(file=name, first=x["lo"], lo=x["lo"], hi=x["hi"], fps=[f.numerator, f.denominator], size=x["asked"]["size"], asked=x["asked"], label="Fixed: " + NAMES[x["version"]], fix=x["id"], made=x["made"]))
+        a = self.app; k = a.project["count"] = a.project.get("count", 0) + 1; name = f"preview_{k:04d}.mp4"; f = a.info["fps"]
+        self._same(self.folder(x["id"]) / f"full_{x['version']}.mp4", a.dir / name); x["made"] = int(time.time()); self.fixes.append(x)
+        a.project["previews"].append(dict(file=name, first=x["lo"], lo=x["lo"], hi=x["hi"], fps=[f.numerator, f.denominator],
+                                          size=x["asked"]["size"], asked=x["asked"], label="Fixed: " + NAMES[x["version"]], fix=x["id"],
+                                          made=x["made"]))
 
     @staticmethod
     def _same(old, new):
@@ -314,7 +354,8 @@ class Fixer(QObject):
 
     def _taken(self):
         a, m = self.app, self.made
-        a.project["to_fix"] = [x for x in a.project.get("to_fix", []) if not m["lo"] <= x < m["hi"]]; a._pick(None); a.save(); self._end(); a._find_spots(); a.spotsChanged.emit(); self.listChanged.emit(); a.previewsChanged.emit(); a.player.refresh()
+        a.project["to_fix"] = [x for x in a.project.get("to_fix", []) if not m["lo"] <= x < m["hi"]]; a._pick(None); a.save(); self._end()
+        a._find_spots(); a.spotsChanged.emit(); self.listChanged.emit(); a.previewsChanged.emit(); a.player.refresh()
 
     # ============================================================ the comparison of an earlier fix once more
     def _clips(self, x):
@@ -334,10 +375,15 @@ class Fixer(QObject):
 
     def _remake(self, x):
         """a fix from before the clips were kept: make every version of it again, from the box that is stored with it"""
-        a = self.app; d = self.folder(x["id"]); b = next((p for p in reversed(a.project["previews"]) if not p.get("fix") and p["lo"] <= x["lo"] and p["hi"] >= x["hi"] and list(p["asked"]["output"]) == list(x["out"])), None)
-        if x["applied"] or x.get("as_is") or b is None or any(d.glob("before_*")) or any(d.glob("new_*")) or not a.canPreview or a.index.pts is None or (a.cuts is None and not a.scan_failed): return False
+        a = self.app; d = self.folder(x["id"])
+        b = next((p for p in reversed(a.project["previews"]) if not p.get("fix") and p["lo"] <= x["lo"] and p["hi"] >= x["hi"]
+                  and list(p["asked"]["output"]) == list(x["out"])), None)
+        if x["applied"] or x.get("as_is") or b is None or any(d.glob("before_*")) or any(d.glob("new_*")): return False
+        if not a.canPreview or a.index.pts is None or (a.cuts is None and not a.scan_failed):
+            return False
         J = json.loads((d / "fix.json").read_text(encoding="utf8")); W, H = self._scale(); k = [W / x["out"][0], H / x["out"][1]] * 2
-        a.dismiss("engine"); a.player.pause(); self._clear(); self.lo, self.hi = x["lo"], x["hi"]; self.whole_ = J["whole"]; self.path = None if J["whole"] else [[v * q for v, q in zip(y, k)] for y in J["path"]]
+        a.dismiss("engine"); a.player.pause(); self._clear(); self.lo, self.hi = x["lo"], x["hi"]; self.whole_ = J["whole"]
+        self.path = None if J["whole"] else [[v * q for v, q in zip(y, k)] for y in J["path"]]
         self.state = "make"; self.changed.emit(); self.boxChanged.emit(); self._send(b, x); return True
 
     def _remade(self, ok, m):
@@ -349,13 +395,17 @@ class Fixer(QObject):
             x.update(versions=m["versions"], aspect=m["size"][0] / m["size"][1], already=m["upright_already"], asked=self.made["asked"]); self.app.save()
         elif ok: x["as_is"] = True; self.app.save()                              # the chosen version isn't offered any more: don't try every time
         self._drop(id); self._end()
-        if ok: V, L, o = self._clips(x); V and self._open_again(x, V, L, o)
+        if ok:
+            V, L, o = self._clips(x)
+            if V: self._open_again(x, V, L, o)
 
     def _open_again(self, x, V, L, o):
         a = self.app; aspect = x.get("aspect") if o else None
         if aspect is None: r = json.loads((self.folder(x["id"]) / "fix.json").read_text(encoding="utf8"))["region"]; aspect = r[2] / r[3]
-        a.player.pause(); self.lo, self.hi = x["lo"], x["hi"]; self.whole_ = False; self.made = dict(id=x["id"], versions=V, aspect=aspect, already=x.get("already"), again=x, original=o is not None)
-        self.loop.open([o, *L] if o else L, x["hi"] - x["lo"], a.info["fps"]); self.picked = 0 if x["undo"] else V.index(x["version"]); self.state = "pick"; self.changed.emit(); self.boxChanged.emit(); self.loop.toggle()
+        a.player.pause(); self.lo, self.hi = x["lo"], x["hi"]; self.whole_ = False
+        self.made = dict(id=x["id"], versions=V, aspect=aspect, already=x.get("already"), again=x, original=o is not None)
+        self.loop.open([o, *L] if o else L, x["hi"] - x["lo"], a.info["fps"]); self.picked = 0 if x["undo"] else V.index(x["version"])
+        self.state = "pick"; self.changed.emit(); self.boxChanged.emit(); self.loop.toggle()
 
     def _again(self, x, v):
         """what was picked this time. A fix that may be in the video already is taken back and the other version goes in as a new one"""
@@ -372,7 +422,8 @@ class Fixer(QObject):
         if self._elsewhere(x): return
         new = {k: x[k] for k in ("lo", "hi", "out", "versions", "aspect", "already", "asked")}; new.update(version=v, applied=False, undo=False, id=x["id"])
         if x["applied"] or a.render.state == "paused":
-            n = a.project["fix_count"] = a.project.get("fix_count", 0) + 1; new["id"] = f"fix_{n:04d}"; d = self.folder(new["id"]); d.mkdir(parents=True, exist_ok=True); x["undo"] = True
+            n = a.project["fix_count"] = a.project.get("fix_count", 0) + 1; new["id"] = f"fix_{n:04d}"; d = self.folder(new["id"])
+            d.mkdir(parents=True, exist_ok=True); x["undo"] = True
             for f in self.folder(x["id"]).iterdir():
                 if f.name == "fix.json" or f.name.startswith(("raw_", "view_", "full_")): self._same(f, d / f.name)
         else: self.fixes[:] = [y for y in self.fixes if y["id"] != x["id"]]; self._no_preview(x)
@@ -383,7 +434,9 @@ class Fixer(QObject):
     def _delete(self, p, tries=20):
         """a file or folder; the players may still have it open"""
         self.app.player.right.dec.let_go(p)
-        try: shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
+        try:
+            if p.is_dir(): shutil.rmtree(p)
+            else: p.unlink(missing_ok=True)
         except OSError:
             if tries: QTimer.singleShot(300, lambda: self._delete(p, tries - 1))
 
@@ -392,7 +445,8 @@ class Fixer(QObject):
         a = self.app; self.fixes[:] = [x for x in self.fixes if x["id"] != f["id"]]; self._no_preview(f); self._drop(f["id"]); a.save()
 
     def _no_preview(self, f):
-        a = self.app; L = [p for p in a.project["previews"] if p.get("fix") == f["id"]]; a.project["previews"] = [p for p in a.project["previews"] if p not in L]; a.previewsChanged.emit(); a.player.refresh()
+        a = self.app; L = [p for p in a.project["previews"] if p.get("fix") == f["id"]]
+        a.project["previews"] = [p for p in a.project["previews"] if p not in L]; a.previewsChanged.emit(); a.player.refresh()
         for p in L: a.clips.pop(p["file"], None); self._delete(a.dir / p["file"])
 
     # ============================================================ the list of fixes
@@ -410,7 +464,8 @@ class Fixer(QObject):
 
     def _info_here(self):
         x = self._at(self.app.player.target) if self.app.info else None
-        return dict(ok=False, text="", undo=False) if x is None else dict(ok=True, text=f"Fixed: {NAMES[x['version']]}" + (" (to undo)" if x["undo"] else ""), undo=x["undo"])
+        if x is None: return dict(ok=False, text="", undo=False)
+        return dict(ok=True, text=f"Fixed: {NAMES[x['version']]}" + (" (to undo)" if x["undo"] else ""), undo=x["undo"])
 
     here = Property("QVariantMap", _info_here, notify=hereChanged)
     marks = Property("QVariantList", lambda s: [dict(lo=x["lo"], hi=x["hi"]) for x in s.fixes if not x["undo"]] if s.app.info else [], notify=listChanged)
@@ -434,7 +489,9 @@ class Fixer(QObject):
         self.app.notice("engine", "This fix is in an earlier finished part. Render that part again to change it."); return True
 
     # ============================================================ with a full render
-    def for_render(self, size, lo, hi): return [dict(folder=str(self.folder(x["id"])), version=x["version"], undo=x["undo"], id=x["id"]) for x in self.fixes if list(x["out"]) == list(size) and x["lo"] < hi and x["hi"] > lo]
+    def for_render(self, size, lo, hi):
+        return [dict(folder=str(self.folder(x["id"])), version=x["version"], undo=x["undo"], id=x["id"]) for x in self.fixes
+                if list(x["out"]) == list(size) and x["lo"] < hi and x["hi"] > lo]
 
     def begin_render(self, size, lo, hi):
         """a new render starts from nothing: what was taken back in its frames is gone, everything else there goes in"""
@@ -463,18 +520,26 @@ class Fixer(QObject):
     def _todo(self):
         r = self.app.render; s = r.spec()
         if not s.get("finished") or r.busy() or r.state == "paused" or not Path(s["out"]).exists(): return []
-        lo, hi = r.stretch(); return [x for x in self.fixes if list(x["out"]) == list(s["settings"]["output"]) and x["applied"] == x["undo"] and x["lo"] < hi and x["hi"] > lo]
+        lo, hi = r.stretch()
+        return [x for x in self.fixes if list(x["out"]) == list(s["settings"]["output"]) and x["applied"] == x["undo"] and x["lo"] < hi
+                and x["hi"] > lo]
 
     @Slot()
     def apply(self):
         a = self.app; s = a.render.spec(); T = self._todo()
         if not T or self.p or a.job or self.state or a.project.get("review"): return
         from app import Process, write_json
-        undo = [x for x in T if x["undo"]]; out, again = X.unwind([x for x in self.fixes if x["applied"]], undo); ops = [dict(x, undo=True) for x in out] + [dict(x, undo=False) for x in again] + [x for x in T if not x["undo"]]; old = Path(s["out"]); new = old.with_stem(old.stem + " (fixed)"); k = 2
+        undo = [x for x in T if x["undo"]]; out, again = X.unwind([x for x in self.fixes if x["applied"]], undo)
+        ops = [dict(x, undo=True) for x in out] + [dict(x, undo=False) for x in again] + [x for x in T if not x["undo"]]
+        old = Path(s["out"]); new = old.with_stem(old.stem + " (fixed)"); k = 2
         while new.exists(): new = old.with_stem(f"{old.stem} (fixed {k})"); k += 1
         P = [dict(folder=str(self.folder(x["id"])), version=x["version"], undo=x["undo"], id=x["id"]) for x in ops]
-        write_json(a.dir / "apply.json", dict(first=a.render.stretch()[0], source=a.src, folder=str(a.dir), rendered=str(old), out=str(new), codec=s["settings"]["format"], crf=s["settings"]["crf"], preset=s.get("preset", "slow"), patches=P))
-        self.going = dict(old=str(old), new=str(new), all=[x["id"] for x in ops], done=[x["id"] for x in T if not x["undo"]], gone=[x["id"] for x in undo]); self.part = 0.0; a.dismiss("engine"); self.p = Process([ROOT / "gui" / "fixes.py", a.dir / "apply.json"], a.dir / "fixes.log"); self.p.message.connect(self._applied); self.stripChanged.emit()
+        write_json(a.dir / "apply.json", dict(first=a.render.stretch()[0], source=a.src, folder=str(a.dir), rendered=str(old), out=str(new),
+                                              codec=s["settings"]["format"], crf=s["settings"]["crf"], preset=s["preset"], patches=P))
+        self.going = dict(old=str(old), new=str(new), all=[x["id"] for x in ops], done=[x["id"] for x in T if not x["undo"]],
+                          gone=[x["id"] for x in undo])
+        self.part = 0.0; a.dismiss("engine"); self.p = Process([ROOT / "gui" / "fixes.py", a.dir / "apply.json"], a.dir / "fixes.log")
+        self.p.message.connect(self._applied); self.stripChanged.emit()
 
     @Slot()
     def stopApply(self):
@@ -486,14 +551,16 @@ class Fixer(QObject):
 
     def opened(self):
         """after a crash: finish or clean up what was going on"""
-        a = self.app; r = a.project.get("review"); J = a.read(a.dir / "apply.json")
+        a = self.app; r = a.project.get("review"); J = read_json(a.dir / "apply.json")
         if r and r.get("keeping") and not Path(r["new"]).exists(): self._swap(Path(r["old"]), Path(r["new"]), True)
         elif r and not Path(r["new"]).exists(): a.project.pop("review"); a.render.spec()["out"] = r["old"]; a.save(); a.render._look(True)
         elif J and not r: self.going = dict(new=J["out"]); self._leftovers()
         (a.dir / "apply.json").unlink(missing_ok=True)
 
     def _leftovers(self):
-        n = Path(self.going["new"]); [self._delete(f) for f in list(n.parent.glob(glob.escape(n.stem) + ".video.part.mp4*")) + [n.with_name(n.stem + ".part.mp4")] if f.exists()]
+        n = Path(self.going["new"])
+        for f in [*n.parent.glob(glob.escape(n.stem) + ".video.part.mp4*"), n.with_name(n.stem + ".part.mp4")]:
+            if f.exists(): self._delete(f)
 
     def _applied(self, p, m):
         if p is not self.p: return
@@ -557,9 +624,16 @@ class Fixer(QObject):
 
     def _info(self):
         t = self.app.timeAt if self.app.info else lambda f: ""; d = self.state == "draw"; V = self.made.get("versions", []) if self.state == "pick" else []
-        return dict(state=self.state, text=self._text(), lo=self.lo, hi=self.hi, when=f"{t(self.lo)} to {t(self.hi)}" if self.state else "", ready=d and not self.waiting and (self.whole_ or bool(self.path)), length=LENGTHS[self.len_][1] if self.len_ >= 0 else "Custom", lengthIndex=self.len_,
-                    names=[NAMES[v] for v in V], picked=self.picked, aspect=float(self.made.get("aspect", 1.33)), original=bool(self.made.get("original", True)), use="" if not V else "Undo fix" if V[self.picked] == "current" and self.made.get("again") in self.fixes else "Keep current" if V[self.picked] == "current" else "Use " + NAMES[V[self.picked]],
-                    note="" if not V else ("" if self.whole_ else "Zoomed in on the box.") + (" Current is already upright." if self.made.get("already") and "upright" not in V else ""))
+        use = note = ""
+        if V:
+            v = V[self.picked]
+            if v != "current": use = "Use " + NAMES[v]
+            else: use = "Undo fix" if self.made.get("again") in self.fixes else "Keep current"
+            note = ("" if self.whole_ else "Zoomed in on the box.") + (" Current is already upright." if self.made.get("already") and "upright" not in V else "")
+        return dict(state=self.state, text=self._text(), lo=self.lo, hi=self.hi, when=f"{t(self.lo)} to {t(self.hi)}" if self.state else "",
+                    ready=d and not self.waiting and (self.whole_ or bool(self.path)), length=LENGTHS[self.len_][1], lengthIndex=self.len_,
+                    names=[NAMES[v] for v in V], picked=self.picked, aspect=float(self.made.get("aspect", 1.33)),
+                    original=bool(self.made.get("original", True)), use=use, note=note)
 
     info = Property("QVariantMap", _info, notify=changed)
     lengths = Property("QVariantList", lambda s: [dict(text=t, ok=True) for _, t in LENGTHS], constant=True)

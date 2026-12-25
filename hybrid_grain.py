@@ -3,6 +3,8 @@ footage. Per frame, the fine noise of the source and of the finished picture are
 the calmest areas; only what the source has more of is put back, as luma grain of the source's own pixel size, new every frame
 (from the frame's number: the same again after a pause). Every shot is measured anew.
 A clean source gets next to nothing. It runs last, on the encoder's 10-bit planes, so faces swapped in get it too."""
+from hybrid_detail import calm_noise
+
 EVERY, FOLLOW, SEED = 4, .3, 4321      # measured every 4th frame, followed by 30% per measurement
 VERSION = 1                            # part of the resume key (raise it only if grain of both kinds in one video would show)
 
@@ -21,11 +23,7 @@ class Grain:
 
     def _down(self, y): return self.F.interpolate(y, size=self.hw, mode="area")
 
-    def noise_of(self, y):
-        """typical fine noise (brightness codes of 255) of the calmest fifth of y (1,1,h,w); black bars and clipped areas don't count"""
-        torch, F = self.torch, self.F
-        n = F.avg_pool2d((y - self.blur(y, 1.0)).abs(), 8).flatten(); m = F.avg_pool2d(y, 8).flatten(); ok = (m > 24) & (m < 235)
-        return torch.nan_to_num(torch.nanquantile(torch.where(ok, n, torch.full_like(n, float("nan"))), .2), nan=0.)
+    def noise_of(self, y): return calm_noise(self.torch, self.F, self.blur, y)
 
     @property
     def added(self):

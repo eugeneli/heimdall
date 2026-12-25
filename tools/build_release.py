@@ -25,7 +25,8 @@ def python(src, dst):
     (dst / pth.name).write_text(f"{stdlib}\n.\nimport site\n", encoding="utf8")
     sp = dst / "Lib" / "site-packages"; sp.mkdir(parents=True)
     for p in (src / "Lib" / "site-packages").iterdir():
-        if p.name == "pip" or (p.name.startswith("pip-") and p.name.endswith(".dist-info")): shutil.copytree(p, sp / p.name, ignore=shutil.ignore_patterns("__pycache__"))
+        if p.name == "pip" or (p.name.startswith("pip-") and p.name.endswith(".dist-info")):
+            shutil.copytree(p, sp / p.name, ignore=shutil.ignore_patterns("__pycache__"))
     for n in VC:
         f = Path(r"C:\Windows\System32") / n
         if not f.exists(): sys.exit(f"{f} is missing: install the Microsoft Visual C++ Redistributable (x64) on this PC first")

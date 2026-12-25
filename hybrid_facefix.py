@@ -41,7 +41,8 @@ def _scan_dense(src, total, skip, a, b, work, reuse=None):
     if reuse: d = json.loads(Path(reuse[0]).read_text()); o = reuse[1]; known = {i: f for i, f in zip(d["idx"], d["faces"]) if not o[i]}
     sys.path.append(HF.CV); import av, cv2
     c = av.open(src); v = c.streams.video[0]; v.thread_type = "AUTO"; fps = float(U.snap_fps(v))
-    idx, th, buf, fut = [], [], [], []; t1 = time.time(); one = a if -(-a // STEP) * STEP >= b else None      # too few frames for a regular sample: take the first
+    # too few frames for a regular sample: take the first
+    idx, th, buf, fut = [], [], [], []; t1 = time.time(); one = a if -(-a // STEP) * STEP >= b else None
     t0 = U.first_pts(src)
     it = U.frames_from(c, v, fps, t0, a)
     with ThreadPoolExecutor(SCAN_THREADS or max(2, os.cpu_count() // 3)) as ex:
@@ -50,7 +51,8 @@ def _scan_dense(src, total, skip, a, b, work, reuse=None):
             if i < a: continue
             if i >= b: break
             if i % STEP and i != one: continue
-            g = f.reformat(format="gray").to_ndarray(); idx.append(i); th.append(cv2.resize(g, (TW, round(TW * f.height / f.width)), interpolation=cv2.INTER_AREA))
+            g = f.reformat(format="gray").to_ndarray(); idx.append(i)
+            th.append(cv2.resize(g, (TW, round(TW * f.height / f.width)), interpolation=cv2.INTER_AREA))
             if not skip[i] and i not in known:
                 buf.append((len(idx) - 1, g))
                 if len(buf) == 40: fut.append(([x[0] for x in buf], ex.submit(HF._detect, [x[1] for x in buf]))); buf = []
@@ -102,7 +104,8 @@ def tilted(idx, faces, tracks, lo=None, hi=210, deg=35, wh=None):
 
 def track(idx, faces, th, edges, w):
     """list of (k0, xyz array): one centre/size per sample from sample k0 on"""
-    HF.CV in sys.path or sys.path.append(HF.CV); import cv2
+    if HF.CV not in sys.path: sys.path.append(HF.CV)
+    import cv2
     s = th.shape[2] / w; idx = np.array(idx); D = [cluster(F) for F in faces]; out = []
 
     def step(k, tpl0, tpl, x, y, h):                       # follow a face into sample k
@@ -133,11 +136,12 @@ def track(idx, faces, th, edges, w):
         T = [t for t in T if sum(f[3] for f in t.values()) >= 2]
         Q = []
         for t in T:
-            ks = sorted(t); z = np.array([t[k][:3] for k in ks]); L = []
+            ks = sorted(t); z = np.array([t[k][:3] for k in ks])
             sz = [float(np.median(z[max(0, i - 2):i + 3, 2])) for i in range(len(ks))]
             P = {k: (z[i][0], z[i][1], sz[i]) for i, k in enumerate(ks)}
             for i in range(len(ks) - 1):                       # gaps: straight line
-                for k in range(ks[i] + 1, ks[i + 1]): q = (k - ks[i]) / (ks[i + 1] - ks[i]); P[k] = tuple((1 - q) * np.array(P[ks[i]]) + q * np.array(P[ks[i + 1]]))
+                for k in range(ks[i] + 1, ks[i + 1]):
+                    q = (k - ks[i]) / (ks[i + 1] - ks[i]); P[k] = tuple((1 - q) * np.array(P[ks[i]]) + q * np.array(P[ks[i + 1]]))
             for k, d in ((ks[0], -1), (ks[-1], 1)):             # ends: follow the picture up to 5 s
                 x, y, h = P[k]; tpl0 = tpl = patch(k, x, y, h)
                 for _ in range(150 // STEP):
@@ -168,7 +172,9 @@ def weights(tracks, idx, n0, n1, skip, edges, swap=()):
         g = np.arange(a if at0 else f[0], b if at1 else f[-1] + 1); X = np.stack([np.interp(g, f, P[:, j]) for j in range(3)], 1)
         if len(g) > 8: X = G(X, 3, axis=0, mode="nearest")
         w = np.clip((HI - X[:, 2]) / (HI - LO), 0, 1) if not hand else np.ones(len(X)); w = G(w, 4, mode="nearest") if len(g) > 8 else w
-        for p, q in swap: w = np.maximum(w, np.where((g >= p) & (g < q), 1, np.clip(1 - np.maximum(p - g, g - q + 1) / 8, 0, 1)))          # (tracks never cross a cut)
+        # (tracks never cross a cut)
+        for p, q in swap:
+            w = np.maximum(w, np.where((g >= p) & (g < q), 1, np.clip(1 - np.maximum(p - g, g - q + 1) / 8, 0, 1)))
         if not at0: w = w * np.clip((g - g[0] + 1) / 8, 0, 1)
         if not at1: w = w * np.clip((g[-1] - g + 1) / 8, 0, 1)
         for i, x, q in zip(g, X, w):
@@ -185,7 +191,9 @@ def patched(patches, i, y, cuts, st={}):
                 c = av.open(f); v = c.streams.video[0]; v.thread_type = "AUTO"; st.update(f=f, n=p, it=c.decode(v), c=c)
             while st["n"] <= i: z = next(st["it"]); st["n"] += 1
             w = 1. if p in cuts else min(1., max(0., (i - p - 7) / 16))
-            if i >= q: w = min(w, 1 - min(1., max(0., (i - q - 7) / 16)))
+            # over the second half: the first is the old clip's own crossfade
+            if i >= q:
+                h = (q2 - q) // 2; w = min(w, 1 - max(0., (i - q - h + 1) / (q2 - q - h + 1)))
             z = z.to_ndarray(); return z if w == 1 else (y + w * (z.astype(np.float32) - y) + .5).astype(np.uint16)
     return None
 
@@ -274,21 +282,23 @@ class Mixer:
             t = ((1.0 - d) / .35).clamp(0, 1); m = torch.maximum(m, q * t * t * (3 - 2 * t))
         return x, m
 
-
     def __call__(self, i, S, plane):
         fs = self.W.get(i)
         if not fs: return
-        torch, F, dev, (oh, ow), M = self.torch, self.F, self.dev, self.hw, (876., 896.)
+        torch, F, (oh, ow), M = self.torch, self.F, self.hw, (876., 896.)
         x, m = self._face(i, S, fs)
         I = plane.to(torch.int32).float()
-        Y = (x * self.rt.lw.view(3, 1, 1)).sum(0); B = torch.stack([(x[2] - Y) / 1.8556, (x[0] - Y) / 1.5748]); B = F.avg_pool2d(B[None], 2)[0]; mc = F.avg_pool2d(m[None, None], 2)[0, 0]
+        Y = (x * self.rt.lw.view(3, 1, 1)).sum(0); B = torch.stack([(x[2] - Y) / 1.8556, (x[0] - Y) / 1.5748])
+        B = F.avg_pool2d(B[None], 2)[0]; mc = F.avg_pool2d(m[None, None], 2)[0, 0]
         I[:oh] += m * (64 + M[0] * Y - I[:oh]); C = I[oh:].reshape(2, oh // 2, ow // 2); C += mc * (512 + M[1] * B - C)
         plane.copy_(I.add_(.5).clamp_(0, 1023).to(torch.int32)); self.n += 1
 
 
 def signature(a, W, s, e, patches):
     ff = [a.face_file, [U.source_key(x.rsplit("@", 1)[0]) for x in a.face_file.split(";")], a.face_r] if a.face_file else []
-    return hashlib.sha1(json.dumps([a.crf, a.preset, [W.get(i) for i in range(s, e)], [(*p, U.source_key(p[3])) for p in patches if p[0] < e and p[2] > s]] + (["span"] if a.span else []) + ff).encode()).hexdigest()
+    used = [(*p, U.source_key(p[3])) for p in patches if p[0] < e and p[2] > s]
+    key = [a.crf, a.preset, [W.get(i) for i in range(s, e)], used] + (["span"] if a.span else []) + ff
+    return hashlib.sha1(json.dumps(key).encode()).hexdigest()
 
 
 class FaceFile:
@@ -303,7 +313,7 @@ class FaceFile:
 
     def _read(self, c, i):
         import av
-        path, st, n, it, k0, z = c; k = i - st
+        path, st, _, it, k0, z = c; k = i - st
         if it is None or k < k0:
             ct = av.open(path); v = ct.streams.video[0]; v.thread_type = "AUTO"; it, k0, z = ct.decode(v), -1, None
         while k0 < k: z = next(it); k0 += 1
@@ -330,8 +340,10 @@ def blend(a, W, runs, parts, wh, size, fps, patches=(), cuts=()):
     with torch.inference_mode():
         for (s, e), out in zip(runs, parts):
             sig = signature(a, W, s, e, patches); ok = out.with_suffix(".sig")
-            if out.exists() and ok.exists() and ok.read_text() == sig and U.packets(out) == e - s: done += e - s; t0 = time.time(); tot -= done; done = 0; continue
-            fix = H.Fixer(rt, wh[1], (oh, ow), 0); src = H.Reader(a.source, s, e - s, wh, torch); ext = R.Reader(a.external, s, e - s, size, torch) if a.external else None
+            if out.exists() and ok.exists() and ok.read_text() == sig and U.packets(out) == e - s:
+                done += e - s; t0 = time.time(); tot -= done; done = 0; continue
+            fix = H.Fixer(rt, wh[1], (oh, ow), 0); src = H.Reader(a.source, s, e - s, wh, torch)
+            ext = R.Reader(a.external, s, e - s, size, torch) if a.external else None
             c = av.open(a.rendered); v = c.streams.video[0]; v.thread_type = "AUTO"; c.seek(round(Fraction(s) / fps / v.time_base), stream=v)
             o = av.open(str(out), "w"); st = o.add_stream("libx264", rate=fps); st.width, st.height, st.pix_fmt = ow, oh, "yuv420p10le"
             st.options = {"crf": str(a.crf), "preset": a.preset, "x264-params": "bframes=0:colorprim=bt709:transfer=bt709:colormatrix=bt709"}
@@ -354,8 +366,10 @@ def blend(a, W, runs, parts, wh, size, fps, patches=(), cuts=()):
                     x = x.clamp(-1, 1) / 2 + .5; m = torch.zeros((oh, ow), device=dev)
                     for cx, cy, h, q in fs:
                         d = torch.sqrt(((xx - cx * px) ** 2 + (yy - cy * px) ** 2)) / (h * px)
-                        t = ((r1 - d) / (r1 - r0)).clamp(0, 1); m = torch.maximum(m, q * t * t * (3 - 2 * t))      # full to r0 of the face size, gone at r1 (default .65, 1.0)
-                    Y = (x * rt.lw.view(3, 1, 1)).sum(0); B = torch.stack([(x[2] - Y) / 1.8556, (x[0] - Y) / 1.5748]); B = F.avg_pool2d(B[None], 2)[0]; mc = F.avg_pool2d(m[None, None], 2)[0, 0]
+                        # full to r0 of the face size, gone at r1 (default .65, 1.0)
+                        t = ((r1 - d) / (r1 - r0)).clamp(0, 1); m = torch.maximum(m, q * t * t * (3 - 2 * t))
+                    Y = (x * rt.lw.view(3, 1, 1)).sum(0); B = torch.stack([(x[2] - Y) / 1.8556, (x[0] - Y) / 1.5748])
+                    B = F.avg_pool2d(B[None], 2)[0]; mc = F.avg_pool2d(m[None, None], 2)[0, 0]
                     I[:oh] += m * (64 + M[0] * Y - I[:oh]); C = I[oh:].reshape(2, oh // 2, ow // 2); C += mc * (512 + M[1] * B - C)
                     y = I.add_(.5).clamp_(0, 1023).to(torch.int32).cpu().numpy().astype(np.uint16)
                     f = av.VideoFrame.from_ndarray(y, format="yuv420p10le"); f.color_range, f.colorspace = cr, cs
@@ -365,16 +379,25 @@ def blend(a, W, runs, parts, wh, size, fps, patches=(), cuts=()):
 
 
 def main():
-    ap = argparse.ArgumentParser(); [ap.add_argument(x) for x in ("source", "rendered", "output")]
+    ap = argparse.ArgumentParser()
+    for x in ("source", "rendered", "output"): ap.add_argument(x)
     ap.add_argument("--no-pose", action="store_true", help="faces from the face detector only (no hybrid_pose.py heads)")
-    ap.add_argument("--external"); ap.add_argument("--span", action="store_true", help="without --external: faces from the SPAN model instead of the plainly scaled source"); ap.add_argument("--plan"); ap.add_argument("--patches", help="folder of re-upscaled pieces: patches.json and the plan.json they replace")
-    ap.add_argument("--reuse", nargs=2, metavar=("DENSE.json", "PLAN.json"), help="face scan of an earlier run and the plan it was made with"); ap.add_argument("--start", type=int, default=0); ap.add_argument("--frames", type=int, default=0)
+    ap.add_argument("--external")
+    ap.add_argument("--span", action="store_true", help="without --external: faces from the SPAN model instead of the plainly scaled source")
+    ap.add_argument("--plan")
+    ap.add_argument("--patches", help="folder of re-upscaled pieces: patches.json and the plan.json they replace")
+    ap.add_argument("--reuse", nargs=2, metavar=("DENSE.json", "PLAN.json"), help="face scan of an earlier run and the plan it was made with")
+    ap.add_argument("--start", type=int, default=0); ap.add_argument("--frames", type=int, default=0)
     ap.add_argument("--add", default="", help="faces the detector missed: frame:x,y,size/frame:x,y,size;... (source pixels, one path per ';')")
     ap.add_argument("--swap", default="", help="frame ranges A-B,C-D where every tracked face is swapped whatever its size (looked wrong)")
     ap.add_argument("--face-file", help="CLIP@START[;CLIP@START...]: faces from these clips at output size, movie frame i = clip frame i-START; other frames as before")
-    ap.add_argument("--face-r", default="0.65,1.0", help="mask: full up to this share of the face size, gone at the second (e.g. 0.3,0.55 = inner face, no hair)")
-    ap.add_argument("--faces-done", action="store_true", help="RENDERED already has its faces blended (hybrid_recavsr.py default): blend only the --patches frames")
-    ap.add_argument("--crf", type=int, default=14); ap.add_argument("--preset", default="slow"); ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--no-join", action="store_true", help="test: stop after the re-encoded runs")
+    ap.add_argument("--face-r", default="0.65,1.0",
+                    help="mask: full up to this share of the face size, gone at the second (e.g. 0.3,0.55 = inner face, no hair)")
+    ap.add_argument("--faces-done", action="store_true",
+                    help="RENDERED already has its faces blended (hybrid_recavsr.py default): blend only the --patches frames")
+    ap.add_argument("--crf", type=int, default=14); ap.add_argument("--preset", default="slow")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-join", action="store_true", help="test: stop after the re-encoded runs")
     a = ap.parse_args(); assert not (a.span and a.external), "use --external or --span, not both"; out = Path(a.output).resolve()
     if out.exists() and not a.dry_run: sys.exit(f"{out} exists, not overwriting")
     import av
@@ -389,7 +412,8 @@ def main():
     patches = json.loads((Path(a.patches) / "patches.json").read_text()) if a.patches else []
     if a.patches: a.plan = str(Path(a.patches) / "plan.json")
     skip = external_frames(a.plan); reuse = a.reuse and (a.reuse[0], external_frames(a.reuse[1]))
-    work = HERE / "full_run" / ("ff_" + hashlib.sha1((U.source_key(a.source) + U.source_key(a.rendered) + str(a.patches or '')).encode()).hexdigest()[:10]); work.mkdir(parents=True, exist_ok=True)
+    work = HERE / "full_run" / ("ff_" + hashlib.sha1((U.source_key(a.source) + U.source_key(a.rendered) + str(a.patches or '')).encode()).hexdigest()[:10])
+    work.mkdir(parents=True, exist_ok=True)
     e0, e1 = max(x for x in edges if x <= n0), min(x for x in edges if x >= n1)
     if a.faces_done and (a.swap or a.add or patches):          # only the --swap / --add / patched frames change: detect in their shots only
         sp = []; rg = [tuple(int(v) for v in r.split("-")) for r in a.swap.split(",") if r] + [(p, q2) for p, _, q2, _ in patches]
@@ -397,7 +421,8 @@ def main():
         for p, q in sorted(rg):
             p, q = max(x for x in edges if x <= p), min(x for x in edges if x >= q)
             if max(p, e0) < min(q, e1): sp = sp[:-1] + [(sp[-1][0], max(q, sp[-1][1]))] if sp and p <= sp[-1][1] else sp + [(p, q)]
-        sp = [(max(p, e0), min(q, e1)) for p, q in sorted(sp)]; parts = [scan_dense(a.source, total, skip, p, q, work, reuse, None if a.no_pose else True) for p, q in sp]
+        sp = [(max(p, e0), min(q, e1)) for p, q in sorted(sp)]
+        parts = [scan_dense(a.source, total, skip, p, q, work, reuse, None if a.no_pose else True) for p, q in sp]
         idx = [i for d in parts for i in d[0]]; faces = [f for d in parts for f in d[1]]; th = np.concatenate([np.asarray(d[2]) for d in parts])
     else: idx, faces, th = scan_dense(a.source, total, skip, e0, e1, work, reuse, None if a.no_pose else True)
     E = [x for x in edges if e0 <= x <= e1]
@@ -410,30 +435,37 @@ def main():
     for path in filter(None, a.add.split(";")):
         z = np.array([[float(v) for v in q.replace(":", ",").split(",")] for q in path.split("/")]); i0, i1 = np.searchsorted(ia, [z[0, 0], z[-1, 0] + 1])
         s0 = max(x for x in E if x <= z[0, 0]); s1 = min(x for x in E if x > z[-1, 0])
-        tr.append((int(i0), np.stack([np.interp(ia[i0:i1], z[:, 0], z[:, j]) for j in (1, 2, 3)], 1), int(np.searchsorted(ia, s0)), int(np.searchsorted(ia, s1)), True))                # placed by hand: always swapped
+        # placed by hand: always swapped
+        tr.append((int(i0), np.stack([np.interp(ia[i0:i1], z[:, 0], z[:, j]) for j in (1, 2, 3)], 1), int(np.searchsorted(ia, s0)),
+                   int(np.searchsorted(ia, s1)), True))
     W = weights(tr, idx, n0, n1, skip, E, [tuple(int(v) for v in r.split('-')) for r in a.swap.split(',') if r])
     if a.faces_done:                                           # already blended: only patched, --swap and --add frames again
-        keep = [(p, q2) for p, _, q2, _ in patches] + [(int(r.split("-")[0]) - 8, int(r.split("-")[1]) + 8) for r in a.swap.split(",") if r]   # +8: the fade out of a swap range inside a shot
+        # +8: the fade out of a swap range inside a shot
+        keep = [(p, q2) for p, _, q2, _ in patches] + [(int(r.split("-")[0]) - 8, int(r.split("-")[1]) + 8) for r in a.swap.split(",") if r]
         keep += [(int(float(p.split(":")[0])), int(float(p.split("/")[-1].split(":")[0])) + 1) for p in filter(None, a.add.split(";"))]
         W = {i: f for i, f in W.items() if any(p <= i < q for p, q in keep)}
-    c = av.open(a.rendered); v = c.streams.video[0]; keys = [round(p.pts * p.time_base * fps) for p in c.demux(v) if p.pts is not None and p.is_keyframe] + [total]; c.close()
+    c = av.open(a.rendered); v = c.streams.video[0]
+    keys = [round(p.pts * p.time_base * fps) for p in c.demux(v) if p.pts is not None and p.is_keyframe] + [total]; c.close()
     runs = []
     for s, e in zip(keys, keys[1:]):
-        if any(i in W for i in range(s, e)) or any(p < e and q2 > s and s < n1 and e > n0 for p, _, q2, _ in patches): runs = runs[:-1] + [(runs[-1][0], e)] if runs and runs[-1][1] == s and e - runs[-1][0] < 3000 else runs + [(s, e)]
+        if any(i in W for i in range(s, e)) or any(p < e and q2 > s and s < n1 and e > n0 for p, _, q2, _ in patches):
+            runs = runs[:-1] + [(runs[-1][0], e)] if runs and runs[-1][1] == s and e - runs[-1][0] < 3000 else runs + [(s, e)]
     say(f"{len(tr)} face tracks; {len(W)} frames get a replacement face; re-encoding {sum(e - s for s, e in runs)} of {total} frames in {len(runs)} runs; work {work}")
     (work / "weights.json").write_text(json.dumps(W))
     if a.dry_run: return
     blend(a, W, runs, P := [work / f"run_{s}.mp4" for s, _ in runs], wh, size, fps, patches, set(edges))
     if a.no_join: return
     # copied packets + new runs; same encoder settings = same headers
-    tmp = out.with_name(out.stem + ".video.part.mp4"); c = av.open(a.rendered); v = c.streams.video[0]; o = av.open(str(tmp), "w"); vo = o.add_stream_from_template(v); extra = v.codec_context.extradata; n = 0
+    tmp = out.with_name(out.stem + ".video.part.mp4"); c = av.open(a.rendered); v = c.streams.video[0]; o = av.open(str(tmp), "w")
+    vo = o.add_stream_from_template(v); extra = v.codec_context.extradata; n = 0
     R_ = {s: (e, p) for (s, e), p in zip(runs, P)}; end = -1
     def put(p, i): p.pts = p.dts = round(Fraction(i) / fps / p.time_base); p.stream = vo; o.mux(p)
     for p in c.demux(v):
         if p.pts is None: continue
         i = n
         if i in R_:
-            end, f = R_[i]; d = av.open(str(f)); w = d.streams.video[0]; assert w.codec_context.extradata == extra, "different H.264 headers"
+            end, f = R_[i]; d = av.open(str(f)); w = d.streams.video[0]
+            assert w.codec_context.extradata == extra, "different H.264 headers: give the --crf and --preset RENDERED was made with"
             j = i
             for z in d.demux(w):
                 if z.dts is not None: put(z, j); j += 1

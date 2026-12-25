@@ -8,17 +8,13 @@ Pixels are the stored picture's. Between two boxes placed by the user the path i
 import json, os, sys, threading
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]; sys.dont_write_bytecode = True; sys.path.insert(0, str(ROOT))
-OUT = os.fdopen(os.dup(1), "w", encoding="utf8", buffering=1); os.dup2(2, 1); sys.stdout = sys.stderr
-IN = os.fdopen(os.dup(0), "r", encoding="utf8"); _nul = os.open(os.devnull, os.O_RDONLY); os.dup2(_nul, 0)
+ROOT = Path(__file__).resolve().parents[1]; sys.dont_write_bytecode = True; sys.path[:0] = [str(ROOT), str(ROOT / "gui")]
+from messages import IN, send
 import av, numpy as np
 import hybrid_faces as HF, hybrid_facefix as FX
 if HF.CV not in sys.path: sys.path.append(HF.CV)
 import cv2
 WIDTH = 480                                          # the pictures used for following
-
-
-def send(event, **kw): OUT.write(json.dumps(dict(event=event, **kw)) + "\n"); OUT.flush()
 
 
 def frames(src, pts, a, b):
@@ -42,11 +38,13 @@ def step(p, q, box):
             d = np.median(b - a, 0); near = np.hypot(*(b - a - d).T) < 3 + .05 * max(w, h); a, b = a[near], b[near]
             if len(a) >= 4:
                 i, j = np.triu_indices(len(a), 1); u, v = np.hypot(*(a[i] - a[j]).T), np.hypot(*(b[i] - b[j]).T); g = u > .15 * min(w, h)
-                z = float(np.clip(np.median(v[g] / u[g]), .97, 1.03)) if g.sum() > 5 else 1.0; c = np.array([x, y]) + d + (z - 1) * (np.array([x, y]) - a.mean(0))
+                z = float(np.clip(np.median(v[g] / u[g]), .97, 1.03)) if g.sum() > 5 else 1.0
+                c = np.array([x, y]) + d + (z - 1) * (np.array([x, y]) - a.mean(0))
                 return None if not (-.3 * w < c[0] < W + .3 * w and -.3 * h < c[1] < H + .3 * h) else (float(c[0]), float(c[1]), w * z, h * z)
     r = [max(3, int(.4 * w)), max(3, int(.4 * h))]; R = [n + max(6, n // 2) for n in r]; cx, cy = round(x), round(y)      # flat: look for the same patch nearby
     if not (0 <= cx < W and 0 <= cy < H): return None
-    E = lambda g, n: cv2.copyMakeBorder(g, R[1], R[1], R[0], R[0], cv2.BORDER_REPLICATE)[cy + R[1] - n[1]:cy + R[1] + n[1] + 1, cx + R[0] - n[0]:cx + R[0] + n[0] + 1]
+    E = lambda g, n: cv2.copyMakeBorder(g, R[1], R[1], R[0], R[0], cv2.BORDER_REPLICATE)[cy + R[1] - n[1]:cy + R[1] + n[1] + 1,
+                                                                                         cx + R[0] - n[0]:cx + R[0] + n[0] + 1]
     t = E(p, r)
     if t.std() < 1: return box                       # nothing to see in it: it stays
     s = cv2.matchTemplate(E(q, R), t, cv2.TM_CCOEFF_NORMED); k = np.unravel_index(int(np.argmax(s)), s.shape)
@@ -96,10 +94,13 @@ def main(src, index):
                 if have is None or not have[0] <= lo < hi <= have[1]:
                     G.clear(); have = None
                     for i, f in frames(src, pts, lo, hi):
-                        k = min(1, WIDTH / f.width, (4e8 / ((hi - lo) * f.width * f.height)) ** .5); size = (f.width, f.height); G[i] = f.reformat(width=round(f.width * k / 2) * 2, height=round(f.height * k / 2) * 2, format="gray", interpolation="AREA").to_ndarray()
+                        k = min(1, WIDTH / f.width, (4e8 / ((hi - lo) * f.width * f.height)) ** .5); size = (f.width, f.height)
+                        G[i] = f.reformat(width=round(f.width * k / 2) * 2, height=round(f.height * k / 2) * 2, format="gray",
+                                          interpolation="AREA").to_ndarray()
                     if len(G) != hi - lo: raise RuntimeError("frames are missing")
                     have = (lo, hi)
-                g = G[lo]; s = np.array([g.shape[1] / size[0], g.shape[0] / size[1]] * 2); P, lost = follow(G, lo, hi, {int(k): np.array(v) * s for k, v in m["keys"].items()})
+                g = G[lo]; s = np.array([g.shape[1] / size[0], g.shape[0] / size[1]] * 2)
+                P, lost = follow(G, lo, hi, {int(k): np.array(v) * s for k, v in m["keys"].items()})
                 send("path", id=m["id"], path=np.round(P / s, 2).tolist(), lost=lost)
         except Exception as e:
             import traceback; traceback.print_exc(); sys.stderr.flush(); send("failed", id=m["id"], cmd=m["cmd"], text=str(e))

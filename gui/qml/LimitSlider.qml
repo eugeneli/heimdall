@@ -4,20 +4,11 @@ import QtQuick
 Item {
     id: r; height: 48
     readonly property var v: App.limitInfo
-    readonly property bool lit: qm.containsMouse || q.activeFocus
-    readonly property string help: "The most GPU memory the model may use. Above the suggested limit, rendering can slow down or fail."
-    onLitChanged: { if (lit) root.showTip(r, help, 0); else root.hideTip(r) }
     Row {
         spacing: 8; height: 20
         Rectangle { width: 6; height: 6; radius: 3; color: Theme.accent; visible: !!r.v.changed; anchors.verticalCenter: parent.verticalCenter }
         Label { text: "Memory limit"; color: r.v.changed ? Theme.accent : Theme.dim; anchors.verticalCenter: parent.verticalCenter }
-        Rectangle {
-            id: q; width: 17; height: 17; radius: 8.5; color: "transparent"; activeFocusOnTab: true; border.width: 1; border.color: r.lit ? Theme.accent : "#6b6b70"; anchors.verticalCenter: parent.verticalCenter
-            property bool isControl: true
-            Accessible.role: Accessible.StaticText; Accessible.name: "Memory limit: " + r.help
-            Label { anchors.centerIn: parent; text: "?"; font.pixelSize: 11; color: r.lit ? Theme.accent : "#b9b9be" }
-            MouseArea { id: qm; anchors.fill: parent; anchors.margins: -5; hoverEnabled: true; cursorShape: Qt.WhatsThisCursor }
-        }
+        Mark { row: r; label: "Memory limit"; help: "The most GPU memory the model may use. Above the suggested limit, rendering can slow down or fail." }
     }
     Label { text: r.v.text || ""; color: r.v.over ? Theme.amber : Theme.text; anchors.right: parent.right; height: 20; verticalAlignment: Text.AlignVCenter }
     Item {

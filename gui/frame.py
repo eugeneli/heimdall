@@ -49,11 +49,13 @@ class Frame(QAbstractNativeEventFilter):
                 r = W.RECT.from_address(m.lParam); f = self._frame(); r.left += f; r.top += f; r.right -= f; r.bottom -= f
             return True, 0                                                       # no frame: all of the window is ours
         if m.message == NCHITTEST:
-            x, y = ctypes.c_short(m.lParam & 0xFFFF).value, ctypes.c_short((m.lParam >> 16) & 0xFFFF).value; r = W.RECT(); U.GetWindowRect(self.hwnd, ctypes.byref(r))
+            x, y = ctypes.c_short(m.lParam & 0xFFFF).value, ctypes.c_short((m.lParam >> 16) & 0xFFFF).value; r = W.RECT()
+            U.GetWindowRect(self.hwnd, ctypes.byref(r))
             if U.IsZoomed(self.hwnd): r.left += self._frame(); r.top += self._frame()
             else:
                 b = self._frame(); l, t, rt, bt = x < r.left + b, y < r.top + b, x >= r.right - b, y >= r.bottom - b
-                e = {(1, 1, 0, 0): TOPLEFT, (0, 1, 1, 0): TOPRIGHT, (1, 0, 0, 1): BOTTOMLEFT, (0, 0, 1, 1): BOTTOMRIGHT, (1, 0, 0, 0): LEFT, (0, 0, 1, 0): RIGHT, (0, 1, 0, 0): TOP, (0, 0, 0, 1): BOTTOM}.get((l, t, rt, bt))
+                e = {(1, 1, 0, 0): TOPLEFT, (0, 1, 1, 0): TOPRIGHT, (1, 0, 0, 1): BOTTOMLEFT, (0, 0, 1, 1): BOTTOMRIGHT, (1, 0, 0, 0): LEFT,
+                     (0, 0, 1, 0): RIGHT, (0, 1, 0, 0): TOP, (0, 0, 0, 1): BOTTOM}.get((l, t, rt, bt))
                 if e: return True, e
             d = self.w.devicePixelRatio()
             return True, CAPTION if can_drag(self.w, (x - r.left) / d, (y - r.top) / d) else CLIENT

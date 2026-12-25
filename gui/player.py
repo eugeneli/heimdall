@@ -15,14 +15,11 @@ class VideoPane(QQuickItem):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFlag(QQuickItem.Flag.ItemHasContents, True); self.im, self.fresh, self.drawn = None, False, 0
+        self.setFlag(QQuickItem.Flag.ItemHasContents, True); self.im, self.fresh = None, False
 
     def show(self, im):
         if im is self.im: return
-        self.im, self.fresh = im, True; self.update(); self.changed.emit()
-
-    changed = Signal()
-    hasPicture = Property(bool, lambda s: s.im is not None, notify=changed)
+        self.im, self.fresh = im, True; self.update()
 
     def geometryChange(self, new, old):
         super().geometryChange(new, old); self.update()
@@ -34,7 +31,7 @@ class VideoPane(QQuickItem):
         if node is None:
             node = QSGSimpleTextureNode(); node.setOwnsTexture(True); node.setFiltering(QSGTexture.Filtering.Linear); self.fresh = True
         if self.fresh:
-            node.setTexture(self.window().createTextureFromImage(self.im, QQuickWindow.CreateTextureOption.TextureIsOpaque)); self.fresh = False; self.drawn += 1
+            node.setTexture(self.window().createTextureFromImage(self.im, QQuickWindow.CreateTextureOption.TextureIsOpaque)); self.fresh = False
         node.setRect(QRectF(0, 0, self.width(), self.height()))
         return node
 
@@ -81,7 +78,7 @@ class Player(QObject):
         self.total, self.fps, self.target, self.shown, self.drag = 0, 25.0, 0, -1, False
         self._play, self._muted, self.sound, self.t0, self.f0, self.info, self.path = False, False, None, 0.0, 0, None, None
         self.timer = QTimer(self); self.timer.setTimerType(Qt.TimerType.PreciseTimer); self.timer.setSingleShot(True); self.timer.timeout.connect(self._tick)
-        self._volume = 1.0; self.dropped = self.drawn = 0; self.following, self.at = False, None
+        self._volume = 1.0; self.following, self.at = False, None
         self.quiet = QTimer(self); self.quiet.setSingleShot(True); self.quiet.setInterval(8000); self.quiet.timeout.connect(self._rest)
 
     frame = Property(int, lambda s: s.target, notify=frameChanged)
@@ -139,7 +136,7 @@ class Player(QObject):
         """both sides or nothing: True if frame f is now on screen"""
         a, b = self.left.get(f), self.right.get(f)
         if a is None or (b is None and self.right.clip_at(f) is not None): return False
-        if a is not self.left.pane.im or b is not self.right.pane.im: self.left.pane.show(a); self.right.pane.show(b); self.drawn += 1
+        if a is not self.left.pane.im or b is not self.right.pane.im: self.left.pane.show(a); self.right.pane.show(b)
         self.shown = f; return True
 
     def _ready(self):
@@ -161,7 +158,8 @@ class Player(QObject):
     def follow(self, f, im):
         """show the finished picture of frame f next to the original's; False: the original isn't decoded yet"""
         k = (self.left.size,)
-        if self.at is None or self.at[0] != k or not self.at[1] <= f < self.at[1] + 60: self.left.dec.play(self.left.clip_at(f)[0], f, self.left.size, self.total - 1)
+        if self.at is None or self.at[0] != k or not self.at[1] <= f < self.at[1] + 60:
+            self.left.dec.play(self.left.clip_at(f)[0], f, self.left.size, self.total - 1)
         self.at = (k, f); self.left.collect(f); a = self.left.get(f)
         if a is None: return False
         self.left.pane.show(a); self.right.pane.show(im); self.shown = self.target = f; self.frameChanged.emit(); return True
@@ -169,7 +167,8 @@ class Player(QObject):
     # ---- playback
     @Slot()
     def toggle(self):
-        self.pause() if self._play else self.play()
+        if self._play: self.pause()
+        else: self.play()
 
     @Slot()
     def play(self):
@@ -210,7 +209,6 @@ class Player(QObject):
         self.left.collect(f + 1); self.right.collect(f + 1); self._feed_right(f)
         if f != self.shown:
             if self._show(f):
-                if f > self.target + 1: self.dropped += f - self.target - 1
                 self.target = f; self.frameChanged.emit()
             elif pos >= self.total + self.fps: self.pause(); return           # the last pictures can't be read
             else: self.timer.start(4); return

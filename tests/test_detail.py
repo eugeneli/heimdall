@@ -9,7 +9,8 @@ H, W = 240, 320; rng = np.random.default_rng(0); lw = torch.tensor([.299, .587, 
 
 
 def blur(x, s):
-    r = int(3 * s + .5); g = torch.exp(-torch.arange(-r, r + 1).float() ** 2 / (2 * s * s)); g /= g.sum(); c = x.shape[1]; x = F.pad(x, (r,) * 4, mode="replicate")
+    r = int(3 * s + .5); g = torch.exp(-torch.arange(-r, r + 1).float() ** 2 / (2 * s * s)); g /= g.sum(); c = x.shape[1]
+    x = F.pad(x, (r,) * 4, mode="replicate")
     return F.conv2d(F.conv2d(x, g.view(1, 1, 1, -1).expand(c, 1, 1, -1), groups=c), g.view(1, 1, -1, 1).expand(c, 1, -1, 1), groups=c)
 
 
@@ -27,7 +28,8 @@ yy, xx = np.mgrid[0:H, 0:W]; base = 120 + 40 * np.sin(xx / 60) * np.cos(yy / 50)
 w = share(wire, base); assert w[:, 159:163].min() > .7 and abs(w[:, :120].mean() - .25) < .02, "the wire comes back, the rest stays the model's"
 assert share(wire, base, "strong")[:, :120].mean() > .4
 l = share(wire, base, "light"); assert abs(l[:, :120].mean() - .12) < .02 and .45 < l[:, 159:163].min() <= .6, "light: less of the source everywhere"
-noisy = share(wire + rng.normal(size=base.shape) * 8, base); assert noisy[:, :120].mean() < .08 and noisy[:, 159:163].mean() > .4, "noise stays out, the wire still comes back"
+noisy = share(wire + rng.normal(size=base.shape) * 8, base)
+assert noisy[:, :120].mean() < .08 and noisy[:, 159:163].mean() > .4, "noise stays out, the wire still comes back"
 assert share(wire, base, blocks=.9).max() == 0
 mosaic = base.reshape(H // 8, 8, W // 8, 8).mean((1, 3)).repeat(8, 0).repeat(8, 1)
 assert KD.blocks_of(frame(wire)) < KD.BLOCKS_FREE and KD.blocks_of(frame(base + rng.normal(size=base.shape) * 8)) < KD.BLOCKS_FREE
@@ -38,16 +40,21 @@ print("detail: 8 checks passed")
 import hybrid_grain as GR
 def grain(src_noise, out_noise):
     g = GR.Grain(torch, F, blur, (H, W), (2 * H, 2 * W), lw); q = np.random.default_rng(1)
-    s = np.clip(base + q.normal(size=base.shape) * src_noise, 0, 255); o = F.interpolate(torch.from_numpy(base).float()[None, None], scale_factor=2, mode="bicubic")[0, 0]
-    o = o + torch.from_numpy(q.normal(size=o.shape)).float() * out_noise; plane = torch.cat([(64 + o * 876 / 255).round().clamp(0, 1023), torch.full((H, 2 * W), 512.)]).to(torch.int32)
+    s = np.clip(base + q.normal(size=base.shape) * src_noise, 0, 255)
+    o = F.interpolate(torch.from_numpy(base).float()[None, None], scale_factor=2, mode="bicubic")[0, 0]
+    o = o + torch.from_numpy(q.normal(size=o.shape)).float() * out_noise
+    plane = torch.cat([(64 + o * 876 / 255).round().clamp(0, 1023), torch.full((H, 2 * W), 512.)]).to(torch.int32)
     lr = torch.from_numpy(np.repeat(s.astype(np.uint8)[..., None], 3, 2)); before = plane.clone(); g(lr, plane, 2 * H, 1023, 0)
     m = lambda p: float(g.noise_of(g._down((p[:2 * H].float()[None, None] - 64) * 255 / 876)))
     return m(before), m(plane), float(g.noise_of(torch.from_numpy(s).float()[None, None]))
 b, a, s = grain(6, 0); assert abs(a - s) < .25 * s and a > 3 * b, (b, a, s)
 b, a, s = grain(0, 0); assert a - b < .2, (b, a, s)
-g = GR.Grain(torch, F, blur, (H, W), (2 * H, 2 * W), lw); q = np.random.default_rng(2); flat = torch.cat([torch.full((2 * H, 2 * W), 480), torch.full((H, 2 * W), 512)]).to(torch.int32); L = []
+g = GR.Grain(torch, F, blur, (H, W), (2 * H, 2 * W), lw); q = np.random.default_rng(2)
+flat = torch.cat([torch.full((2 * H, 2 * W), 480), torch.full((H, 2 * W), 512)]).to(torch.int32); L = []
 def shown(i, noise, cut=False):
-    p = flat.clone(); g(torch.from_numpy(np.clip(base + np.random.default_rng(i).normal(size=base.shape) * noise, 0, 255).astype(np.uint8)[..., None].repeat(3, 2)), p, 2 * H, 1023, i, cut); return p
+    p = flat.clone()
+    g(torch.from_numpy(np.clip(base + np.random.default_rng(i).normal(size=base.shape) * noise, 0, 255).astype(np.uint8)[..., None].repeat(3, 2)), p, 2 * H, 1023, i, cut)
+    return p
 for i in range(7): one = shown(i, 8, not i); L.append(float(g.amp))
 c = shown(7, 0, True); assert float(g.amp) < .1 * L[-1], "a clean shot after a grainy one has none of its grain"
 for i in range(8, 11): shown(i, 0)

@@ -37,8 +37,12 @@ for lim in (5.9, 7.0, 8.5, 10.2, 13.0):              # less memory never means m
         R = [S.resident(*s, lim, (), src) for s in S.shapes(*src, 1, 3)]; n += 1; assert R == sorted(R, reverse=True), (lim, src, R)
         assert all(S.peak_gb(*s, lim, (), src) <= lim + .01 for s in S.shapes(*src, 1, 3) if S.fits(*s, lim, src))
 # cards
-eq(S.card_status(C, TOTAL)[0], "ok", "5070"); [eq(S.card_status("NVIDIA GeForce RTX " + c, g)[0], k, c) for c, g, k in (("5070 Ti", 15.9, "ok"), ("5090", 31.8, "ok"), ("5060 Ti", 15.9, "untested"))]
-eq(S.card_status("NVIDIA GeForce RTX 4080", 15.9)[0], "untested", "4080"); eq(S.card_status("NVIDIA GeForce RTX 5060", 7.96)[0], "untested", "8 GB"); eq(S.card_status("NVIDIA GeForce RTX 5050", 6.0)[0], "too_small", "6 GB")
+eq(S.card_status(C, TOTAL)[0], "ok", "5070")
+[eq(S.card_status("NVIDIA GeForce RTX " + c, g)[0], k, c) for c, g,
+ k in (("5070 Ti", 15.9, "ok"), ("5090", 31.8, "ok"), ("5060 Ti", 15.9, "untested"))]
+eq(S.card_status("NVIDIA GeForce RTX 4080", 15.9)[0], "untested", "4080")
+eq(S.card_status("NVIDIA GeForce RTX 5060", 7.96)[0], "untested", "8 GB")
+eq(S.card_status("NVIDIA GeForce RTX 5050", 6.0)[0], "too_small", "6 GB")
 eq(S.card_status("", 0)[0], "none", "no card")
 w16, w12 = S.suggest(640, 480, S.default_limit("NVIDIA GeForce RTX 5080", 15.9)), S.suggest(640, 480, T); assert w16[0] > w12[0], (w16, w12)
 eq(S.suggest(640, 480, S.default_limit("x", 7.96)), (1408, 1056), "8 GB card")
@@ -47,16 +51,21 @@ eq(T, 10.2, "start on 12 GB"); starts = [S.default_limit("x", g) for g in (8, 12
 for g in (4, 6, 8, 11.94, 15.9, 23.9, 31.8): a, b = S.limit_range(g); assert a <= b < g and S.hard_cap(C, g, b) < g
 assert S.suggest(640, 480, 5.0) is None; assert S.suggest(640, 480, 14.5)[0] > w12[0], "sizes follow the limit"
 # learning: a higher measured peak keeps fewer blocks on the card, old measurements don't count, and speeds replace the rough guess
-L = [dict(w=1408, h=1056, peak_gb=10.6, ms_per_frame=50.0, resident=30)]; assert S.resident(1408, 1056, T, L) < 30; eq(S.resident(1408, 1056, T, [dict(L[0], resident=None)]), 30, "old measurement")
+L = [dict(w=1408, h=1056, peak_gb=10.6, ms_per_frame=50.0, resident=30)]; assert S.resident(1408, 1056, T, L) < 30
+eq(S.resident(1408, 1056, T, [dict(L[0], resident=None)]), 30, "old measurement")
 assert "Skip frames" in S.too_large(2560, 1440, T, True, 11.5) and S.too_large(2560, 1440, T, False, 11.5) is None
-x = S.too_large(2560, 1440, 7.0, False, 11.5); assert "memory limit of at least" in x and S.too_large(2560, 1440, float(x.split("at least ")[1].split(" GB")[0]), False, 11.5) is None, x
-assert "Raise it" in S.too_large(1920, 1080, 6.0, True, 11.5) or "Skip frames" in S.too_large(1920, 1080, 6.0, True, 11.5); assert "GPU with about" in S.too_large(3840, 2160, T, False, 11.5)
+x = S.too_large(2560, 1440, 7.0, False, 11.5)
+assert "memory limit of at least" in x and S.too_large(2560, 1440, float(x.split("at least ")[1].split(" GB")[0]), False, 11.5) is None, x
+assert "with Skip frames on. Turn it off" in S.too_large(1920, 1080, 6.0, True, 11.5) and S.too_large(1920, 1080, 6.0, False, 11.5) is None
+assert "GPU with about" in S.too_large(3840, 2160, T, False, 11.5)
 for src in ((2560, 1440), (3840, 2160), (1440, 2560)): assert max(S.mp(*s) for s in S.shapes(*src, 1, 4)) <= 19 and S.suggest(*src, 90.0), src
 assert "too large for the model" in S.too_large(7680, 4320, 90.0, False, 95.0)
 slow = dict(w=1408, h=1056, ms_per_frame=89.0, resident=-1); fast = dict(w=1408, h=1056, ms_per_frame=50.0, resident=30)
-eq(S.ms_per_frame(1408, 1056, C, [slow, slow, fast]), (50.0, True), "speeds with and without waiting blocks don't mix"); eq(S.ms_per_frame(1408, 1056, C, [slow, fast], blocks=-1)[1], True, "nor the other way")
+eq(S.ms_per_frame(1408, 1056, C, [slow, slow, fast]), (50.0, True), "speeds with and without waiting blocks don't mix")
+eq(S.ms_per_frame(1408, 1056, C, [slow, fast], blocks=-1)[1], True, "nor the other way")
 x = S.ms_per_frame(1408, 1056, C, [slow]); assert 45 < x[0] < 65 and not x[1], x
-eq(S.suggest(640, 480, T, L), (1408, 1056), "the size stays"); eq(S.ms_per_frame(1408, 1056, C, L), (50.0, True), "speed"); assert not S.ms_per_frame(1408, 1056)[1]
+eq(S.suggest(640, 480, T, L), (1408, 1056), "the size stays"); eq(S.ms_per_frame(1408, 1056, C, L), (50.0, True), "speed")
+assert not S.ms_per_frame(1408, 1056)[1]
 eq(S.step_down(1408, 1056, 640, 480), (1312, 984), "step down")
 eq(S.time_text(4500), "about 1 h 15 min", "time"); eq(S.time_text(36000), "about 10 h", "time"); eq(S.time_text(20), "under 1 min", "time")
 print(f"sizing: {n}+ checks passed")

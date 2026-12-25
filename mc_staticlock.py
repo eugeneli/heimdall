@@ -308,6 +308,7 @@ class Encoder:
                 for pk in self.so.encode(fr): self.co.mux(pk)
         except Exception as e:
             self.err = e
+            while it is not None: it = self.q.get()            # put() must not wait for a place in the queue
 
     def close(self):
         self.q.put(None); self.th.join()
@@ -333,7 +334,7 @@ class MCCore:
                          HL=torch.zeros((R2, 2, Hh, Wh), device=dev, dtype=torch.half))
         self.stats = torch.zeros((), device=dev); self.frames = 0
         self.flow = Graphed(flow_pair); self.full = Graphed(lambda *ix: self._core(*ix)[0])
-        self.n_in = self.n_out = 0; self.pay = {}
+        self.n_in = self.n_out = 0; self.pay, self._ix = {}, {}
 
     def push(self, lo, y, payload):
         j = self.n_in; sl = j % self.R2; r = self.ring
@@ -389,7 +390,6 @@ class MCCore:
         idx = lambda l: torch.tensor(l, dtype=torch.long, device=dev)
         kp = [k for k in range(t + 1, t + R + 1) if k <= last]; km = [k for k in range(t - 1, t - R - 1, -1) if k >= 0]
         key, ix = (sl(t), len(kp), len(km)), None           # the same few index sets come back: made once, not uploaded every frame
-        if not hasattr(self, "_ix"): self._ix = {}
         ix = self._ix.get(key)
         if ix is None:
             ix = self._ix[key] = (idx([sl(t)]), idx([sl(k - 1) for k in kp]), idx([sl(k) for k in kp]),

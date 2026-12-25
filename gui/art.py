@@ -24,8 +24,10 @@ def icon(S=1024, K=2, Z=1.22):
     def R(x0, y0, x1, y1): d.rectangle([z(x0), z(y0), z(x1), z(y1)], fill=255)
     for x in (300, 604): R(x, 250, x + 120, 774); R(x - 46, 230, x + 166, 280); R(x - 46, 744, x + 166, 794)      # stems, slab serifs
     R(410, 470, 614, 548)
-    sh = Image.new("RGBA", (N, N), (0, 0, 0, 0)); sh.putalpha(m.filter(ImageFilter.GaussianBlur(N * .012)).point(lambda v: v * .8)); im.alpha_composite(sh, (int(N * .008), int(N * .016)))
-    rim = Image.new("RGBA", (N, N), (40, 26, 8, 255)); rim.putalpha(m.filter(ImageFilter.GaussianBlur(N * .01)).point(lambda v: 255 if v > 8 else 0)); im.alpha_composite(rim)
+    sh = Image.new("RGBA", (N, N), (0, 0, 0, 0)); sh.putalpha(m.filter(ImageFilter.GaussianBlur(N * .012)).point(lambda v: v * .8))
+    im.alpha_composite(sh, (int(N * .008), int(N * .016)))
+    rim = Image.new("RGBA", (N, N), (40, 26, 8, 255))
+    rim.putalpha(m.filter(ImageFilter.GaussianBlur(N * .01)).point(lambda v: 255 if v > 8 else 0)); im.alpha_composite(rim)
     y = np.linspace(0, 1, N)[:, None] * np.ones((1, N)); t = np.sin(y * 7.5 + .6) * .5 + .5; lo, hi = np.array([150, 100, 30]), np.array([255, 226, 140])
     gold = Image.fromarray((lo + (hi - lo) * t[..., None]).astype(np.uint8), "RGB").convert("RGBA")
     gold.paste((255, 240, 190, 255), (0, 0), ImageChops.subtract(m, m.filter(ImageFilter.GaussianBlur(N * .006)).point(lambda v: 255 if v > 250 else 0)))

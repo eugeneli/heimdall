@@ -187,7 +187,6 @@ def full(e): return getattr(e, "winerror", None) in (39, 112) or getattr(e, "err
 def watch(names, stop):
     """pip says only once what it installs: name each package as its turn comes (pip installs them in that order, and each
     finished one leaves a new .dist-info folder)"""
-    norm = lambda n: re.sub(r"[-_.]+", "_", n).lower()
     site = Path(sysconfig.get_paths()["purelib"]); start = time.time(); shown = None
     while not stop.wait(.5):
         try: done = {norm(d.name.split("-")[0]) for d in site.glob("*.dist-info") if d.stat().st_mtime >= start - 1}

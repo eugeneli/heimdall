@@ -4,7 +4,8 @@ import os, sys, tempfile, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]; sys.dont_write_bytecode = True; t = tempfile.mkdtemp()
-os.environ.update(UPSCALER_DATA_DIR=t + "/data", QT_QPA_PLATFORM="offscreen", QT_QPA_FONTDIR="C:/Windows/Fonts"); sys.path[:0] = [str(ROOT), str(ROOT / "gui")]; sys.path.append(str(ROOT / ".gui_deps"))
+os.environ.update(UPSCALER_DATA_DIR=t + "/data", QT_QPA_PLATFORM="offscreen", QT_QPA_FONTDIR="C:/Windows/Fonts")
+sys.path[:0] = [str(ROOT), str(ROOT / "gui")]; sys.path.append(str(ROOT / ".gui_deps"))
 import upscaler_gui as G, av, numpy as np
 from PySide6.QtCore import QEventLoop, QTimer
 import app as A
@@ -34,57 +35,94 @@ def film(f, level):
 T = Path(t); one, two = T / "one.mp4", T / "two.mp4"; film(one, 80); film(two, 140)
 
 # which card: the one the model runs on, not the driver's first one
-two_cards = [dict(name="GTX 1650", total=4., free=4., uuid="GPU-aa", cc=(7, 5)), dict(name="RTX 5070", total=12., free=11., uuid="GPU-bb", cc=(12, 0))]; real, E = A.cards, os.environ
+two_cards = [dict(name="GTX 1650", total=4., free=4., uuid="GPU-aa", cc=(7, 5)),
+             dict(name="RTX 5070", total=12., free=11., uuid="GPU-bb", cc=(12, 0))]
+real, E = A.cards, os.environ
 for have, var, want, then in ((two_cards, "", "RTX 5070", "GPU-bb"), (two_cards, "GPU-aa", "GTX 1650", "GPU-aa"), (two_cards, "GPU-gone", "RTX 5070", "GPU-bb"), (two_cards, "0", "GTX 1650", "0"), (two_cards[1:], "GPU-gone", "RTX 5070", "GPU-bb"), (two_cards[1:], "", "RTX 5070", ""), ([], "", "", "")):
-    E["CUDA_VISIBLE_DEVICES"] = var; A.cards = lambda: have; ok(A.read_gpu()["name"] == want and E.get("CUDA_VISIBLE_DEVICES", "") == then, ("card", var, E.get("CUDA_VISIBLE_DEVICES")))
+    E["CUDA_VISIBLE_DEVICES"] = var; A.cards = lambda: have
+    ok(A.read_gpu()["name"] == want and E.get("CUDA_VISIBLE_DEVICES", "") == then, ("card", var, E.get("CUDA_VISIBLE_DEVICES")))
 A.cards = real; E.pop("CUDA_VISIBLE_DEVICES", None); E.pop("CUDA_DEVICE_ORDER", None)
 A.read_gpu = lambda *a: dict(name="NVIDIA GeForce RTX 5070", total=11.94, free=11.0); A.App._build = lambda *x, **k: None      # (nothing goes to the GPU)
 ui, a, e_, w = G.build([])
 shot = lambda n, lo, asked: dict(file=n, first=lo, lo=lo, hi=lo + 30, fps=[30, 1], size=asked["size"], asked=asked, label="", peak_gb=1, made=1)
 
+# five seconds on or back from the window, and both notes about missing models
+from PySide6.QtQml import QQmlExpression
+a.open(str(one)); ok(wait(lambda: a.scanned), "scan"); x = QQmlExpression(e_.rootContext(), w, "App.jump(1)"); x.evaluate()
+ok(not x.hasError() and a.player.target == 30, "jump"); a.player.goto(0)
+r = a.render; a.project["render"] = dict(id="1")
+r.state, r._read, r._learn = "running", lambda: dict(state="running", notes=["no_span", "no_pose"]), lambda: None; A_ = __import__("render")
+keep, A_.alive = A_.alive, lambda d: True
+r._poll(); ok({"no_span", "no_pose"} <= set(a.notices), ("notes", a.notices)); a.notices.clear(); r._poll(); ok(not a.notices, "said once")
+A_.alive = keep; r.poll.stop(); r.state, r.st = "", {}; del r._read, r._learn; a.project.pop("render")
+
 # a failed file check never hides work
-a.open(str(one)); ok(wait(lambda: a.scanned), "scan"); d = a.dir; ok(a.canPreview, "ready"); (d / "preview_0007.mp4").write_bytes(one.read_bytes()); a.project["previews"].append(shot("preview_0007.mp4", 0, a._signature()))
+a.open(str(one)); ok(wait(lambda: a.scanned), "scan"); d = a.dir; ok(a.canPreview, "ready")
+(d / "preview_0007.mp4").write_bytes(one.read_bytes()); a.project["previews"].append(shot("preview_0007.mp4", 0, a._signature()))
 (d / "fixes" / "fix_0003").mkdir(parents=True); a.kind.pop("fill", None); a._scanned(a.scan, dict(event="failed", text="x")); wait(lambda: False, .3)
 ok(a.dir == d and len(a.project["previews"]) == 1 and "Delete work" in a.notices["scan"] and a.scan_failed, "failed check with work"); a.notices.clear()
 
 # a damaged project file: its previews and fixes stay, also the second time, and new ones get other names
-a.open(str(two)); (d / "project.json").write_bytes(bytes(900)); a.open(str(one)); ok((d / "project_damaged.json").exists() and a.project["count"] == 7 and a.project["fix_count"] == 3, ("names", a.project))
+a.open(str(two)); (d / "project.json").write_bytes(bytes(900)); a.open(str(one))
+ok((d / "project_damaged.json").exists() and a.project["count"] == 7 and a.project["fix_count"] == 3, ("names", a.project))
 a.open(str(two)); a.open(str(one)); ok((d / "preview_0007.mp4").exists() and (d / "fixes" / "fix_0003").exists() and a.project["count"] == 7, "damaged project")
 
 # without work it does go on with the damaged frames filled in
-a.open(str(two)); wait(lambda: a.scanned); e = a.dir; a._scanned(a.scan, dict(event="failed", text="x")); ok(wait(lambda: a.dir != e, 5) and a.dir.name == "filled", "filled")
+a.open(str(two)); wait(lambda: a.scanned); e = a.dir; a._scanned(a.scan, dict(event="failed", text="x"))
+ok(wait(lambda: a.dir != e, 5) and a.dir.name == "filled", "filled")
 
 # a file check that dies says so
-a.open(str(one)); wait(lambda: a.scanned); a.scanned = False; a._scanned(a.scan, dict(event="ended", code=1)); ok(a.scan_failed and "scan" in a.notices, "dead check")
+a.open(str(one)); wait(lambda: a.scanned); a.scanned = False; a._scanned(a.scan, dict(event="ended", code=1))
+ok(a.scan_failed and "scan" in a.notices, "dead check")
 
 # a fix during a pause is made in the size of the paused render, whatever the limit says now
-a.open(str(one)); wait(lambda: a.scanned); s = a._signature(); L = a.outputs(); old = dict(s, size=[640, 480], output=[640, 480]); ok(old != s, "other size"); sent = []; F = a.fixer
-a.project["render"] = dict(id="1", file=a.src, out=str(T / "out.mp4"), size=old["size"], source=list(a.source()), settings=dict(old), label="", asked=old); a.render.state = "paused"
-a._begin_job = lambda size, then, **k: (setattr(a, "job", dict(id="x", then=then)), sent.append(size)); a.engine = type("E", (), dict(send=lambda s, **m: sent.append(m), close=lambda s, **k: None))()
-F.state, F.lo, F.hi, F.whole_ = "draw", 10, 40, True; F.make(); ok(sent[0] == (640, 480) and sent[1]["settings"]["output"] == [640, 480] and sent[1]["sizes"][0] == (640, 480), ("fix in a pause", sent))
-a.job = None; F.state = ""; a.engine = None; a.project["render"]["finished"] = 1; ok(F._asked() == s, "after the render: today's settings"); a.project["render"].pop("finished")
-a.project["fixes"] = [dict(id="fix_0009", lo=0, hi=30, out=[1280, 960], undo=False, applied=False, version="span", asked=s, versions=[])]; a.scanned = False; a.render.resume(); ok("fixes" in a.notices, "a fix that is left out is said"); a.render.state = "paused"; a.project["fixes"] = []
+a.open(str(one)); wait(lambda: a.scanned); s = a._signature(); L = a.outputs(); old = dict(s, size=[640, 480], output=[640, 480])
+ok(old != s, "other size"); sent = []; F = a.fixer
+a.project["render"] = dict(id="1", file=a.src, out=str(T / "out.mp4"), size=old["size"], source=list(a.source()), settings=dict(old),
+                           label="", asked=old)
+a.render.state = "paused"
+a._begin_job = lambda size, then, **k: (setattr(a, "job", dict(id="x", then=then)), sent.append(size))
+a.engine = type("E", (), dict(send=lambda s, **m: sent.append(m), close=lambda s, **k: None))()
+F.state, F.lo, F.hi, F.whole_ = "draw", 10, 40, True; F.make()
+ok(sent[0] == (640, 480) and sent[1]["settings"]["output"] == [640, 480] and sent[1]["sizes"][0] == (640, 480), ("fix in a pause", sent))
+a.job = None; F.state = ""; a.engine = None; a.project["render"]["finished"] = 1; ok(F._asked() == s, "after the render: today's settings")
+a.project["render"].pop("finished")
+a.project["fixes"] = [dict(id="fix_0009", lo=0, hi=30, out=[1280, 960], undo=False, applied=False, version="span", asked=s, versions=[])]
+a.scanned = False; a.render.resume(); ok("fixes" in a.notices, "a fix that is left out is said"); a.render.state = "paused"
+a.project["fixes"] = []
 
 # Keep while the file is in use: no other video in between, and nothing is touched after one was opened anyway
-a.render.state = ""; a.project["render"].update(finished=1); r = a.project["review"] = dict(old=str(T / "out.mp4"), new=str(T / "out (fixed).mp4"), all=[], done=[], gone=[]); Path(r["old"]).write_bytes(b"old"); Path(r["new"]).write_bytes(b"new")
-h = open(r["old"], "rb"); F.keep(); ok(F.swapping, "swapping"); a.open(str(two)); ok(a.path == str(one), "not now"); F.swapping = False; a.open(str(two)); a.project["review"] = dict(old="x", new="y"); wait(lambda: False, .6)
-ok(a.path == str(two) and a.project["review"] == dict(old="x", new="y") and not F.swapping and Path(r["new"]).exists(), "another video"); h.close(); a.project.pop("review")
-a.open(str(one)); ok(Path(r["new"]).exists() and a.project.get("review"), "still there"); F.keep(); ok(wait(lambda: not F.swapping, 5) and Path(r["old"]).read_bytes() == b"new" and not a.project.get("review"), "kept")
+a.render.state = ""; a.project["render"].update(finished=1)
+r = a.project["review"] = dict(old=str(T / "out.mp4"), new=str(T / "out (fixed).mp4"), all=[], done=[], gone=[])
+Path(r["old"]).write_bytes(b"old"); Path(r["new"]).write_bytes(b"new")
+h = open(r["old"], "rb"); F.keep(); ok(F.swapping, "swapping"); a.open(str(two)); ok(a.path == str(one), "not now"); F.swapping = False
+a.open(str(two)); a.project["review"] = dict(old="x", new="y"); wait(lambda: False, .6)
+ok(a.path == str(two) and a.project["review"] == dict(old="x", new="y") and not F.swapping and Path(r["new"]).exists(), "another video")
+h.close(); a.project.pop("review")
+a.open(str(one)); ok(Path(r["new"]).exists() and a.project.get("review"), "still there"); F.keep()
+ok(wait(lambda: not F.swapping, 5) and Path(r["old"]).read_bytes() == b"new" and not a.project.get("review"), "kept")
 
 # a clock that jumps: said, and nothing can be rendered
-a._scanned(a.scan, dict(event="jump", at=3.0)); ok(not a.canPreview and "0:03" in a.notices["scan"], "jump"); a.open(str(two)); ok(a.canPreview, "the next video is fine")
+a._scanned(a.scan, dict(event="jump", at=3.0)); ok(not a.canPreview and "0:03" in a.notices["scan"], "jump"); a.open(str(two))
+ok(a.canPreview, "the next video is fine")
 
 # a question about the work is open: no video can be dropped on it
 from PySide6.QtQuick import QQuickItem
 drop = next(x for x in w.findChildren(QQuickItem) if x.metaObject().className().startswith("QQuickDropArea")); ok(drop.isEnabled(), "drop")
 a.project["to_fix"] = [5]; w.close(); wait(lambda: False, .3); ok(w.isVisible() and not drop.isEnabled(), "question")
 # measurements that can't be saved don't cost the preview
-a.open(str(one)); wait(lambda: a.scanned); a.engine = type("E", (), dict(send=lambda s, **m: sent.append(m), close=lambda s, **k: None))(); n = len(a.project["previews"]); (a.dir / "preview_0050.mp4").write_bytes(one.read_bytes())
-a.job = dict(id="p", then=None, file="preview_0050.mp4", asked=a._signature(), label="x", serial=a.serial, src=a.source(), build=None, cold=False, stage="upscaling", opt=False, done=0, total=1); write = A.write_json
+a.open(str(one)); wait(lambda: a.scanned); a.engine = type("E", (), dict(send=lambda s, **m: sent.append(m), close=lambda s, **k: None))()
+n = len(a.project["previews"]); (a.dir / "preview_0050.mp4").write_bytes(one.read_bytes())
+a.job = dict(id="p", then=None, file="preview_0050.mp4", asked=a._signature(), label="x", serial=a.serial, src=a.source(), build=None,
+             cold=False, stage="upscaling", opt=False, done=0, total=1)
+write = A.write_json
 def full(f, x):
     if f.name == "measurements.json": raise OSError(28, "No space left on device")
     write(f, x)
-A.write_json = full; a._engine(a.engine, dict(event="preview_done", id="p", gpu="g", size=[640, 480], first=0, lo=0, hi=30, fps=[30, 1], peak_gb=6., resident=30, rendered=90, ms_per_frame=20., optimized=False, certain=True)); A.write_json = write
+A.write_json = full
+a._engine(a.engine, dict(event="preview_done", id="p", gpu="g", size=[640, 480], first=0, lo=0, hi=30, fps=[30, 1], peak_gb=6., resident=30,
+                         rendered=90, ms_per_frame=20., optimized=False, certain=True))
+A.write_json = write
 ok(a.job is None and len(a.project["previews"]) == n + 1, "preview kept"); a.engine = None
 
 # a face detector that doesn't work is no damaged video
@@ -102,7 +140,30 @@ for s in (P.left, P.right): s.size = (32, 24); s.pane = s.pane or type("N", (), 
 P.play(); ok(P.playing, "plays"); ok(wait(lambda: not P.playing, 8), "stops at the end")
 
 # temporary files of a finished video with [...] in its name; the parts of a render that failed as it was resumed
-F.going = dict(new=str(T / "A [1080p]_x.mp4")); L = [T / "A [1080p]_x.video.part.mp4", T / "A [1080p]_x.video.part.mp4.0.run.mp4", T / "A 1_x.video.part.mp4"]; [x.write_bytes(b"1") for x in L]; F._leftovers()
-ok([x.exists() for x in L] == [False, False, True], "leftovers"); a.open(str(one)); w_ = a.dir / "hy_test"; w_.mkdir(); (w_ / "c_00000000_00000060.mp4").write_bytes(b"1")
-a.project["render"] = dict(id="2", file=a.src, out=str(T / "o2.mp4"), size=[640, 480], source=list(a.source()), settings=a._signature(), label="", asked=a._signature(), work="hy_test"); a.render.state, a.render.st = "paused", {}; a.render.discard(); ok(not (w_ / "c_00000000_00000060.mp4").exists(), "parts of a cancelled render")
+F.going = dict(new=str(T / "A [1080p]_x.mp4"))
+L = [T / "A [1080p]_x.video.part.mp4", T / "A [1080p]_x.video.part.mp4.0.run.mp4", T / "A 1_x.video.part.mp4"]
+[x.write_bytes(b"1") for x in L]; F._leftovers()
+ok([x.exists() for x in L] == [False, False, True], "leftovers"); a.open(str(one)); w_ = a.dir / "hy_test"; w_.mkdir()
+(w_ / "c_00000000_00000060.mp4").write_bytes(b"1")
+a.project["render"] = dict(id="2", file=a.src, out=str(T / "o2.mp4"), size=[640, 480], source=list(a.source()), settings=a._signature(),
+                           label="", asked=a._signature(), work="hy_test")
+a.render.state, a.render.st = "paused", {}; a.render.discard()
+ok(not (w_ / "c_00000000_00000060.mp4").exists(), "parts of a cancelled render")
+
+# a finished video that was moved or deleted: the button says so, and the line is gone the next time
+import subprocess; out = T / "o3, [x].mp4"; out.write_bytes(one.read_bytes()); r = a.render; ran = []
+real, subprocess.Popen = subprocess.Popen, lambda c, **k: ran.append(c)
+a.project["render"] = dict(id="3", file=a.src, out=str(out), size=[640, 480], source=list(a.source()), settings=a._signature(), label="",
+                           asked=a._signature(), finished=1)
+a.notices.clear()
+r.opened(); ok(r.state == "done", "finished line"); r.showFile(); ok(ran == [f'explorer /select,"{out}"'] and not a.notices, ("shown", ran))
+r.parts = []; a.player.right.cache.clear(); a.player.right.dec.let_go(out); out.unlink(); r.showFile()
+ok(len(ran) == 1 and "no longer" in a.notices["engine"] and r.state == "", "gone while open")
+r.opened(); ok(r.state == "" and not r.spec().get("seen"), "gone before"); subprocess.Popen = real; a.project.pop("render")
+# a preview of one frame covers that frame only, though its file starts earlier (the model's run-up)
+a.project["previews"] = [dict(shot("preview_0007.mp4", 10, a._signature()), lo=25, hi=26)]; a.project.pop("picked", None); a.clips.clear()
+(a.dir / "preview_0007.mp4").write_bytes(one.read_bytes())
+c = a._preview_clip(25)
+ok([a._shown(f) is None for f in (10, 24, 25, 26)] == [True, True, False, True] and (c[0].first, c[1], c[2]) == (10, 25, 25)
+   and [(m["lo"], m["hi"]) for m in a._marks()] == [(25, 26)], "one frame")
 print(f"project: {checks} checks passed", flush=True); a.quit(); os._exit(0)
