@@ -34,6 +34,18 @@ a.engine = None; r = a.render; keep = r.state, r.st, r.spec, r.stretch, a.info; 
 left = [(setattr(r, "st", dict(total=1000, done=400, stage="upscaling", fps=.1, fresh=600, waiting=w)), r._info()["left"])[1] for w in (0, 300)]; r.state, r.st, r.spec, r.stretch, a.info = keep
 ok(left == [A.S.time_text(6000, False) + " left", A.S.time_text(3000, False) + " left"], left)
 
+# ---- [ and ]: exactly the frame on screen, however short the video is, and the other end stays
+def bars(): return sorted((o for o in items(w.contentItem()) if o.property("color") and o.property("color").name(o.property("color").NameFormat.HexArgb) == "#b8151516"), key=lambda o: o.x())
+keep = a.info, a.project, a.path; a.path = str(T / "v.mp4"); tl = [o for o in items(w.contentItem()) if o.metaObject().indexOfProperty("hoverX") >= 0][0]
+for n in (60, 36000):
+    a.info, a.project, got = dict(frames=n, fps=30, w=640, h=480, dw=640, dh=480, audio=None), dict(settings={}), []
+    a._settings_moved = lambda: 0; a.save_timer.stop()
+    for side, at in ((-1, n - 20), (1, n - 10), (1, n - 20), (-1, n - 1), (0, 5), (1, 0)): a.player.target = at; a.setPart(side); a.save_timer.stop(); got.append(a.part())
+    ok(got == [(n - 20, n), (n - 20, n - 9), (n - 20, n - 19), (n - 1, n), (0, n), (0, 1)], got)
+    a.project["part"] = [n // 3, n // 2]; a.changed.emit(); a.settingsChanged.emit(); wait(lambda: False, .05); L, R = bars(); at = lambda f: f / (n - 1) * tl.width()
+    ok(abs(L.x() + L.width() - at(n // 3)) < .6 and abs(R.x() - at(n // 2 - 1)) < .6 and tl.width() > 300, (L.width(), R.x(), at(n // 3), at(n // 2 - 1)))
+a.info, a.project, a.path = keep; del a._settings_moved; a.changed.emit(); a.settingsChanged.emit()
+
 # ---- files
 f = T / unicodedata.normalize("NFC", "Café.mp4"); f.write_bytes(b"1"); g = unicodedata.normalize("NFD", str(f))
 ok(str(f) != g and a.project_dir(str(f)) == a.project_dir(g), "one project for both spellings of a name"); names = []
