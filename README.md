@@ -68,6 +68,24 @@ Under **Advanced**, you can change the output codec, quality, upright face rotat
 
 You can also adjust the **VRAM limit** (Mac: **Memory limit**) in Settings. It defaults to a safe cap for your GPU, which you can lower if you need headroom for other apps or raise to give Heimdall more memory.
 
+## Speed
+
+| Model size | Good for | RTX 5070 (12 GB) | M2 Pro (19 GPU cores, 32 GB) |
+|---|---|---|---|
+| 1408×1056 | 4:3 SD video (suggested size) | ~16 fps | ~2 fps |
+| 1472×832 | Widescreen video, below the suggested size | ~25 fps | ~3 fps |
+| **2-hour movie** | | **about 2–3.5 hours** | **about 15–30 hours** |
+
+### Mac Only:
+
+The model is split across two parts of the Apple chip, which work simultaneously:
+
+- **GPU (Metal):** attention, decoding, and the finishing steps, using custom Metal kernels.
+- **Neural Engine (Core ML):** the rest of the work in most of the model's blocks (29 of 30 on an M2 Pro).
+
+On first launch, Heimdall times both and picks the split that keeps them equally busy.
+
+
 ## Requirements
 
 ### Windows
