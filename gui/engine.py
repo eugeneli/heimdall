@@ -71,7 +71,7 @@ def pictures_ok(mean, src, pts):
 class Engine:
     def __init__(self):
         self.rt = None; self.lean, self.tight, self.learned, self.skip = False, set(), (), False; self.cancel = threading.Event()
-        self.id = None; self.before = self.compiled = 0; self.kept = None
+        self.id = None; self.before = self.compiled = 0; self.kept = None; self.slow = False
 
     # ---- progress
     def kernels(self):
@@ -104,7 +104,7 @@ class Engine:
         if miss: raise Problem(f"Model files are missing in {R.MODELS}: {', '.join(miss)}")
         import torch
         if MAC: self.fit_to_mac(need); from mac_torch import TORCH as torch
-        if not torch.cuda.is_available(): raise Problem("No NVIDIA GPU with a working driver was found.")
+        if not torch.cuda.is_available(): raise Problem("This Mac's GPU can't be used." if MAC else "No NVIDIA GPU with a working driver was found.")
         self.rt = R.Runtime(); self.torch = torch
         if MAC: self.rt.check = self.check
         import hybrid_recavsr, hybrid_facefix, hybrid_faces
@@ -116,11 +116,14 @@ class Engine:
         if self.cancel.is_set(): raise Cancelled
 
     def fit_to_mac(self, files):
-        """Apple Silicon: once per Mac, and again after an update of macOS, the Neural Engine's part of the model is made (some minutes)"""
+        """Apple Silicon: once per Mac, and again after an update of macOS, the Neural Engine's part of the model is made (some minutes). Also when a
+        piece of it is missing or damaged"""
         import metal_ane, calibrate
-        if metal_ane.profile(): return
-        try: calibrate.run(files, lambda x, _: (self.check(), send("progress", id=self.id, stage="optimizing", done=round(1000 * x), total=1000)))
-        except calibrate.Unsupported as e: print(e, flush=True); raise Problem(BROKEN)
+        if not metal_ane.ready():
+            try: calibrate.run(files, lambda x, _: (self.check(), send("progress", id=self.id, stage="optimizing", done=round(1000 * x), total=1000)))
+            except calibrate.Unsupported as e: print(e, flush=True); raise Problem(BROKEN)
+        self.slow = bool(metal_ane.saved().get("failed"))
+        if self.slow: send("note", id=self.id, kind="no_neural")
 
     def heads(self, src, a, b, d):
         """Mac: the search for heads the face detector missed, as before a full render, so that a preview has the same faces"""
@@ -212,10 +215,13 @@ class Engine:
                 self.kept = self.rt.kept = self.kept or Kept()                 # another grain, detail or output size needs no new run of the model
             for k, (size, self.lean) in enumerate(tries):
                 r = None
+                if self.kept:
+                    left = sizing.room_to_keep(*size, m["memory_gb"] - sizing.spare(self.torch.cuda.get_device_name()), self.learned, wh, self.skip, self.resident(size, wh, m["memory_gb"]) < 0)
+                    self.kept.limit(int(left * sizing.GB)); self.kept.top = self.kept.bytes
                 try: r = self.render(m, S, size)
                 except self.torch.OutOfMemoryError: self.settle()
-                if not r and self.kept and self.kept.d:                        # those frames take memory too: once more without them
-                    self.kept.clear(); self.clean()
+                if not r and self.kept and self.kept.top:                      # those frames take memory too: once more without them
+                    self.kept.clear(); self.kept.limit(0); self.clean()
                     try: r = self.render(m, S, size)
                     except self.torch.OutOfMemoryError: self.settle()
                 if r:
@@ -362,7 +368,7 @@ class Engine:
         st = json.loads(stats.read_text()); live.clear()
         if st["nan_count"] or not pictures_ok([(a + k, x, y) for k, x, y in mean], src, pts):
             out.unlink(missing_ok=True); raise Problem(BROKEN)
-        self.clean(); peak = st["peak_reserved_gb"] - (self.kept.bytes / sizing.GB if self.kept else 0)      # (what is kept is no need of the render's)
+        self.clean(); peak = torch.cuda.own / sizing.GB if MAC else st["peak_reserved_gb"]      # (what is kept is no need of the render's)
         # shown is only what was asked for: the frames before it are the model's run-up, those after it what the last steps look ahead at
         return dict(file=str(out), first=a, lo=f0, hi=f1, size=list(size), output=list(S["output"]), peak_gb=round(peak, 2), resident=args.resident, skip=self.skip, nan=st["nan_count"],
                     retries=st["alloc_retries"], render_s=round(time.time() - t, 2), rendered=total, certain=sure,

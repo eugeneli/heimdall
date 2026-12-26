@@ -13,7 +13,6 @@ warnings.filterwarnings("ignore"); logging.disable(50)
 import numpy as np, torch
 import coremltools as ct
 from coremltools.converters.mil import Builder as mb
-import metal_ane
 from comfy_kitchen.tensor.int8_utils import _build_hadamard
 from metal_ane import BLOCKS, DIR, TOKENS, path as model_path
 F16 = ct.converters.mil.mil.types.fp16
@@ -72,8 +71,7 @@ def cross(to_q, norm, k, v, bias, wo, bo):
         r = mb.rsqrt(x=mb.reduce_mean(x=mb.mul(x=s, y=s), axes=[1], keep_dims=True), epsilon=np.float16(1e-6))
         q = mb.mul(x=mb.mul(x=s, y=r), y=norm[None, :, None, None])
         a = mb.matmul(x=kc, y=mb.reshape(x=q, shape=[1, heads, d, -1]))      # [1, heads, keys, tokens]
-        if bias is not None: a = mb.add(x=a, y=bias.reshape(1, 1, keys, 1))
-        return mb.conv(x=mb.reshape(x=mb.softmax(x=a, axis=2), shape=[1, heads * keys, 1, -1]), weight=vo, bias=bo)
+        return mb.conv(x=mb.reshape(x=mb.softmax(x=mb.add(x=a, y=bias.reshape(1, 1, keys, 1)), axis=2), shape=[1, heads * keys, 1, -1]), weight=vo, bias=bo)
     return body
 
 
@@ -88,7 +86,7 @@ def norm(x, scale, shift):
 def tail(tm, raw, i):
     """tm: prepared for the GPU (norms, modulation, prompt), raw: as in the file"""
     b, r, n = tm._metal[i], raw.blocks[i], raw.blocks[i + 1] if i + 1 < BLOCKS else None
-    k, v, bias = (None if t is None else t.cpu().numpy() for t in tm._cross[i])
+    k, v, bias = (t.cpu().numpy() for t in tm._cross[i])
     c1 = lambda t: t.half().cpu().numpy().reshape(1, -1, 1, 1); _, _, gate0, scale, shift, gate = tm._mod[i]
     qkv = n and Linear(n.attn1.to_q, n.attn1.to_k, n.attn1.to_v)
     project, feed = Linear(r.attn1.to_out[0]), ffn(Linear(r.ffn.net[0].proj), Linear(r.ffn.net[2]))
@@ -112,11 +110,3 @@ def build(tm, blocks, load, on=lambda done: None):
         raw = raw or load().transformer; t = time.perf_counter()
         part = DIR / f"part{i:02d}.mlmodelc"; shutil.rmtree(part, ignore_errors=True); convert(tail(tm, raw, i), part); part.rename(to)
         print(f"  Neural Engine model of block {i}: {time.perf_counter() - t:.1f} s", flush=True)
-
-
-def compile_all(blocks, on=lambda done: None):
-    """macOS compiles a model when it is loaded for the first time and keeps the result"""
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-    import CoreML, Foundation                                                # noqa: F401  (not first in several threads at once)
-    with ThreadPoolExecutor(4) as p:
-        for k, f in enumerate(as_completed([p.submit(metal_ane.model, i) for i in blocks])): f.result(); on(k + 1)

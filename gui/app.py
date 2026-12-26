@@ -10,7 +10,7 @@ import media, sizing as S
 from fix import Fixer
 from live import file_count, read_json
 from player import Player
-from render import Render
+from render import NO_NEURAL, Render
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get("UPSCALER_DATA_DIR") or Path(os.environ.get("LOCALAPPDATA", str(ROOT))) / "Upscaler")
@@ -218,7 +218,7 @@ class App(QObject):
         self.thumbReady.connect(self._thumb); self.spotsChanged.connect(self.hereChanged); self.unloaded = 0.0
         self.spot_timer = QTimer(self); self.spot_timer.setSingleShot(True); self.spot_timer.setInterval(700)
         self.spot_timer.timeout.connect(lambda: self.info and self._find_spots())
-        self.build, self.build_skip, self.kernel_state = None, set(), None      # the build in progress; sizes not to try again today
+        self.told = False; self.build, self.build_skip, self.kernel_state = None, set(), None      # the build in progress; sizes not to try again today
 
         def state(): self.kernel_state = kernel_state()                       # (half a second: not in the window's thread)
         threading.Thread(target=state, daemon=True).start()
@@ -966,6 +966,9 @@ class App(QObject):
             if self.build: self.build_skip.add(str(self.build["key"])); self.build = None; self.buildChanged.emit()
             if j: self.notice("engine", f"The model stopped unexpectedly. Try again; details are in {DATA / 'engine.log'}."); self._end_job()
             self.engineChanged.emit(); return
+        if e == "note" and m["kind"] == "no_neural":                                # a Mac: once per window
+            if not self.told: self.told = True; self.notice("no_neural", NO_NEURAL)
+            return
         if self.build and m.get("id") == self.build["id"]: self._build_event(m); return
         if j and j["build"] and m.get("id") == j["build"]:
             if e == "progress" and m["stage"] == "optimizing": m["id"] = j["id"]

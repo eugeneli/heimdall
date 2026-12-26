@@ -11,6 +11,7 @@ from live import lock_name
 
 ROOT = Path(__file__).resolve().parents[1]
 MAC = sys.platform == "darwin"
+NO_NEURAL = "The Neural Engine isn't working right now, so everything takes 2 to 3 times as long. Heimdall tries it again later."
 if MAC: import platform_mac as PM
 ACTIVE = ("waiting", "running", "pausing")
 
@@ -220,7 +221,7 @@ class Render(QObject):
                     elif e != "paused" and was != "pausing": a.notice("engine", "The render stopped. Resume to continue.")
                 a.settingsChanged.emit()
             elif self.state == "pausing" and time.time() - self.asked > 40 and self.p: self.p.close(now=True)
-            for k, t in dict(no_span="SPAN model missing: small faces are only enlarged.", no_pose="The model that finds hidden faces is missing, so some small faces may be missed.").items():
+            for k, t in dict(no_span="SPAN model missing: small faces are only enlarged.", no_pose="The model that finds hidden faces is missing, so some small faces may be missed.", no_neural=NO_NEURAL).items():
                 if k in self.st.get("notes", ()) and k not in (L := self.spec().setdefault("notes", [])): L.append(k); a.notice(k, t)
         self._look(self.hold != (self.st.get("stage") == "fixing" and self.busy())); self._want()
         if not self.busy(): self.poll.stop()

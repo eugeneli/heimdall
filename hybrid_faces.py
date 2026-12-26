@@ -28,7 +28,11 @@ def _detect(g):
 
 
 def _detect_once(g):
-    if sys.platform == "darwin": sys.path.append(str(HERE / "mac")); import macface; return macface.detect(g, ANGLES)
+    if sys.platform == "darwin":
+        if str(HERE / "mac") not in sys.path: sys.path.append(str(HERE / "mac"))
+        import macface
+        try: return macface.detect(g, ANGLES)
+        except (RuntimeError, ImportError) as e: raise NoDetector(repr(e))
     import cv2, numpy as np
     hh, ww = g[0].shape; s = 1000 / max(ww, hh)
     Ms = [cv2.getRotationMatrix2D((ww / 2, hh / 2), a, s) + np.array([[0, 0, C / 2 - ww / 2], [0, 0, C / 2 - hh / 2]]) for a in ANGLES]

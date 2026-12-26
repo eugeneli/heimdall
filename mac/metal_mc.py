@@ -45,6 +45,10 @@ inline Up up(int2 o, float2 k, int2 s) {
 template <typename T, typename P> inline T at(P p, Up u) {
     return mix(mix(T(p[u.o.x]), T(p[u.o.y]), u.f.x), mix(T(p[u.o.z]), T(p[u.o.w]), u.f.x), u.f.y);
 }
+inline float4 cubic(float t) {                                                // PyTorch's bicubic weights (A = -0.75) for -1, 0, 1, 2
+    const float A = -0.75f; float a = t + 1, c = 1 - t, d = 2 - t;
+    return float4(((A * a - 5 * A) * a + 8 * A) * a - 4 * A, ((A + 2) * t - (A + 3)) * t * t + 1, ((A + 2) * c - (A + 3)) * c * c + 1, ((A * d - 5 * A) * d + 8 * A) * d - 4 * A);
+}
 """
 
 # separable Gaussian, border repeated; R = radius
@@ -133,10 +137,6 @@ kernel void mismatch(device const float2* U [[buffer(0)]], device const half* Lh
     for (int d = 0; d < 16; d++) { int2 o = int2(p.xy) * 4 + int2(d & 3, d >> 2); a += abs(L[o.y * Z.x + o.x] - bil<float>(N, float2(o) + at<float2>(V, up(o, k, z)) * m, Z)); }
     E[(p.z * q.y + p.y) * q.x + p.x] = a / 16.0f;
 }
-inline float4 cubic(float t) {                                                // PyTorch's bicubic weights (A = -0.75) for -1, 0, 1, 2
-    const float A = -0.75f; float a = t + 1, c = 1 - t, d = 2 - t;
-    return float4(((A * a - 5 * A) * a + 8 * A) * a - 4 * A, ((A + 2) * t - (A + 3)) * t * t + 1, ((A + 2) * c - (A + 3)) * c * c + 1, ((A * d - 5 * A) * d + 8 * A) * d - 4 * A);
-}
 // gated mean of the fine detail (M.x) and the sum of the weights (M.y)
 kernel void merge(device const float2* U [[buffer(0)]], device const float* W [[buffer(1)]], device const float* E [[buffer(2)]], device const half* Hh [[buffer(3)]],
                   device const float* Y [[buffer(4)]], device const float* L [[buffer(5)]], device float2* M [[buffer(6)]], device const int* s [[buffer(7)]],
@@ -144,7 +144,7 @@ kernel void merge(device const float2* U [[buffer(0)]], device const float* W [[
     SIZES int2 o = int2(p.xy); int i = o.y * Z.x + o.x; Up a = up(o, k, z), e = up(o, float2(q) / float2(Z), q); float2 r = float2(Y[i] - L[i], 1.0f);
     for (int j = 0; j < s[4]; j++) {
         float w = at<float>(W + j * hw, a); if (w <= 0) continue;
-        if (itl > 0) { float g = saturate(1.0f - at<float>(E + j * q.x * q.y, e) * itl); w *= g * g; if (w <= 0) continue; }
+        float g = saturate(1.0f - at<float>(E + j * q.x * q.y, e) * itl); w *= g * g; if (w <= 0) continue;
         float2 c = float2(o) + at<float2>(U + j * hw, a) * m, f = floor(c); int2 b = int2(f); float4 cx = cubic(c.x - f.x), cy = cubic(c.y - f.y);
         int4 x = clamp(b.x + int4(-1, 0, 1, 2), 0, Z.x - 1), y = clamp(b.y + int4(-1, 0, 1, 2), 0, Z.y - 1) * Z.x; device const half* N = Hh + s[5 + j] * HW; float v = 0;
         for (int d = 0; d < 4; d++) v += cy[d] * dot(cx, float4(N[y[d] + x.x], N[y[d] + x.y], N[y[d] + x.z], N[y[d] + x.w]));
@@ -209,10 +209,11 @@ class MCCore:
     """push(lo, y, payload): lo = source luma (h,w) 0..255, y = render luma (H,W) in 10-bit codes (64..940); the frames come out
     `radius` frames later through out(y16 (H,W) int16, payload, None). end(): the rest (at a cut or at the end)"""
 
-    def __init__(self, Hl, Wl, Hh, Wh, out, radius=4, tau=10.0, fb=1.0, sigma_e=3.0, tau_l=12.0, gain_cap=1.3, sigma_hf=2.5):
-        self.lo, self.hi, self.out, self.R = (Hl, Wl), (Hh, Wh), out, radius
-        self.tau, self.fb, self.sigma_e, self.tau_l, self.gain_cap, self.sigma_hf = tau, fb, sigma_e, tau_l, gain_cap, sigma_hf
-        n = self.R2 = 2 * radius + 2; f4, f2 = torch.float32, torch.half
+    R, tau, fb, sigma_e, tau_l, gain_cap, sigma_hf = 4, 10.0, 1.0, 3.0, 12.0, 1.3, 2.5
+
+    def __init__(self, Hl, Wl, Hh, Wh, out):
+        self.lo, self.hi, self.out = (Hl, Wl), (Hh, Wh), out
+        n = self.R2 = 2 * self.R + 2; f4, f2 = torch.float32, torch.half
         self.raw, self.fwd, self.bwd, self.Y, self.L, self.Hh, self.Lh = kept("moving", ((n, Hl, Wl), f4), ((n, Hl, Wl, 2), f4), ((n, Hl, Wl, 2), f4),
                                                                               ((n, Hh, Wh), f4), ((n, Hh, Wh), f4), ((n, Hh, Wh), f2), ((n, Hh, Wh), f2))
         self.stats, self.frames, self.n_in, self.n_out, self.pay, self.pyr = torch.zeros((), device="mps"), 0, 0, 0, {}, None
@@ -243,12 +244,10 @@ class MCCore:
         ks = [sl(k) for k in kp + km]; M.gate(U, C, self.raw, G, ints(w, h, c, *ks), self.fb, **g)
         B, k, _ = _gauss(self.sigma_e); s = ints(w, h); B.gate_h(G, T, k, s, **g); B.gate_v(T, Wg, k, s, 1 / self.tau, **g)
         self.stats += Wg.mean() * n / (2 * R)
-        s = ints(w, h, W, H, n, *ks); E = Wg; itl = 0.0
-        if self.tau_l > 0:
-            E = new(n, H // 4, W // 4); M.mismatch(U, self.Lh, self.L[c], E, s, threads=(W // 4, H // 4, n)); E = blur(E, 0.5)
-            itl = 1 / self.tau_l
+        s = ints(w, h, W, H, n, *ks)
+        E = new(n, H // 4, W // 4); M.mismatch(U, self.Lh, self.L[c], E, s, threads=(W // 4, H // 4, n)); E = blur(E, 0.5)
         D = new(H, W, 2); y = torch.empty((H, W), device="mps", dtype=torch.int16)
-        M.merge(U, Wg, E, self.Hh, self.Y[c], self.L[c], D, s, itl, threads=(W, H)); M.gain(self.Y[c], self.L[c], D, y, s, self.gain_cap, threads=(W, H))
+        M.merge(U, Wg, E, self.Hh, self.Y[c], self.L[c], D, s, 1 / self.tau_l, threads=(W, H)); M.gain(self.Y[c], self.L[c], D, y, s, self.gain_cap, threads=(W, H))
         self.out(y, self.pay.pop(t), None)
 
     def lock_weight(self):

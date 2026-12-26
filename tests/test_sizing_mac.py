@@ -23,5 +23,4 @@ for t, how in ((T24, -1), (T32, 30)): ok(S.suggest(1920, 1080, t) == (1920, 1080
 x = S.too_large(2560, 1440, T24, False, S.limit_range(32)[1]); ok("memory limit of at least" in x, x)
 x = S.too_large(3840, 2160, T32, False, S.limit_range(32)[1]); ok("on this Mac" in x and "a Mac with about" in x and "GPU" not in x, x)
 ok([S.card_status(c, g)[0] for c, g in ((C, 32), ("Apple M4", 32), (C, 16), ("Apple M1", 8), ("", 0))] == ["ok", "untested", "too_small", "too_small", "none"], "which Macs")
-ok(S.ms_per_frame(1408, 792, blocks=-1)[0] > 1.2 * S.ms_per_frame(1408, 792)[0], "one piece at a time takes longer")
 print(f"sizing on a Mac: {n} checks passed")

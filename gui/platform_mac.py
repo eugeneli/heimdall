@@ -109,6 +109,19 @@ def free_gb(path):
 def show_file(path): subprocess.Popen(["/usr/bin/open", "-R", str(path)])
 
 
+@functools.lru_cache(None)
+def _no_replacing():
+    from Foundation import NSObject
+
+    class HeimdallSavePanel(NSObject):
+        """asked when Save is clicked, before the panel offers to replace a file"""
+        def panel_validateURL_error_(self, panel, url, error):
+            if not os.path.exists(url.path()): return True, None
+            from Foundation import NSError, NSLocalizedDescriptionKey
+            return False, NSError.errorWithDomain_code_userInfo_("Heimdall", 1, {NSLocalizedDescriptionKey: "That file exists already. Choose another name."})
+    return HeimdallSavePanel.alloc().init()
+
+
 def dialog(title, save, kinds):
     """the system's open panel, or with a suggested path the one for saving"""
     from AppKit import NSApp, NSModalResponseOK, NSOpenPanel, NSSavePanel
@@ -118,7 +131,7 @@ def dialog(title, save, kinds):
         stem, k = save.stem, 2                                                # a free name: the panel would offer to replace the file, and we never do
         while save.exists(): save = save.with_name(f"{stem} ({k}){save.suffix}"); k += 1
         p = NSSavePanel.savePanel(); p.setNameFieldStringValue_(save.name); p.setDirectoryURL_(NSURL.fileURLWithPath_(str(save.parent)))
-        p.setAllowedFileTypes_(["mp4"])
+        p.setAllowedFileTypes_(["mp4"]); p.setDelegate_(_no_replacing())
     else: p = NSOpenPanel.openPanel(); p.setCanChooseDirectories_(False); p.setAllowsMultipleSelection_(False); p.setAllowedFileTypes_([k.split(".")[-1] for k in kinds]); p.setAllowsOtherFileTypes_(True)
     p.setMessage_(title)
     return str(p.URL().path()) if p.runModal() == NSModalResponseOK else None

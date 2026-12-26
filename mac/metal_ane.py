@@ -15,9 +15,11 @@ import os
 import platform
 import queue
 import re
+import shutil
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import torch
@@ -61,8 +63,7 @@ def saved():
 def profile():
     """what calibrate.py measured on this Mac, or None. If the Neural Engine failed then, it gets two more tries, after that one a day"""
     p = saved(); k = int(p.get("failed") or 0)
-    try: return p if p and (not k or k >= 3 and time.time() - PROFILE.stat().st_mtime < 86400) else None
-    except OSError: return None
+    return p if p and (not k or k >= 3 and time.time() - PROFILE.stat().st_mtime < 86400) else None
 
 
 @functools.lru_cache(None)
@@ -75,6 +76,25 @@ def model(block):
     if m is None:
         raise RuntimeError(f"Core ML: {err}")
     return m
+
+
+def load_all(blocks, on=lambda done: None):
+    """macOS compiles a model when it is loaded for the first time and keeps the result: minutes then, a second later. One that doesn't load is
+    deleted, so that ane_build.py makes it again"""
+    import CoreML, Foundation                                                # noqa: F401  (not first in several threads at once)
+    with ThreadPoolExecutor(4) as p:
+        jobs = {p.submit(model, i): i for i in blocks}
+        bad = [f for k, f in enumerate(as_completed(jobs)) if on(k + 1) or f.exception()]
+    for f in bad: shutil.rmtree(path(jobs[f]), ignore_errors=True)
+    if bad: raise bad[0].exception()
+
+
+def ready():
+    """has this Mac been measured, and are the models there that it then got? If not: calibrate.run()"""
+    p = profile()
+    if not p or not p["blocks"]: return bool(p)                               # (GPU only: nothing to load, maybe not even Core ML's package)
+    try: load_all(range(p["blocks"])); return True
+    except Exception as e: print("Neural Engine model:", repr(e), flush=True); model.cache_clear(); return False      # (the measurement needs the memory)
 
 
 class Surface:
@@ -95,7 +115,7 @@ class Surface:
         Q, flags = self.Q, 0 if write else 1                                 # 1: read only
         Q.CVPixelBufferLockBaseAddress(self.pb, flags)
         base = Q.CVPixelBufferGetBaseAddress(self.pb)
-        base = base if isinstance(base, int) else ctypes.addressof(ctypes.c_char.from_buffer(base.as_buffer(self.stride * self.tokens)))
+        base = ctypes.addressof(ctypes.c_char.from_buffer(base.as_buffer(self.stride * self.tokens)))
         rows = [(0, self.row * n, 0)] if self.stride == self.row else [(i * self.stride, self.row, i * self.row) for i in range(n)]
         for at, size, off in rows:
             ctypes.memmove(*((base + at, ptr + off) if write else (ptr + off, base + at)), size)
@@ -105,7 +125,6 @@ class Surface:
 def _host(t):
     """address of an MPS tensor's shared memory"""
     s = torch._C._mps_host_alias_storage(t.untyped_storage())
-    s = s if isinstance(s, torch.UntypedStorage) else s.untyped_storage()
     return s.data_ptr() + t.storage_offset() * t.element_size()
 
 
@@ -131,7 +150,7 @@ class Port:
         self.bufs = {}
 
     def submit(self, workers, block, x, o):
-        """x (hidden states), o (attention output) [tokens, DIM] half -> Job; result() after job.done gives [tokens, channels]. x and o
+        """x (hidden states), o (attention output) [tokens, DIM] half -> Job; y after job.done: [tokens, channels]. x and o
         must not be written to until then."""
         assert all(t.is_contiguous() and t.dtype == torch.float16 for t in (x, o))
         c = channels(block)
@@ -160,9 +179,6 @@ class Job:
                 if r is None: raise RuntimeError(f"Core ML: {err}")
                 log.append((t, time.perf_counter())); r = None
                 so.copy(py + at * channels * 2, k, False)
-
-    def result(self):
-        return self.y
 
 
 class GpuMark(Job):

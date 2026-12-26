@@ -235,7 +235,7 @@ def main(job):
         if time.time() - last[0] > .3: last[0] = time.time(); send("progress", done=d, total=t)
     try:
         old = Path(J["rendered"]); need = old.stat().st_size * 2.1
-        if shutil.disk_usage(out.parent).free < need: raise OSError(f"not enough disk space: {need / 2 ** 30:.0f} GB are needed next to the video")
+        if (platform_mac.free_gb(out.parent) * 2 ** 30 if sys.platform == "darwin" else shutil.disk_usage(out.parent).free) < need: raise OSError(f"not enough disk space: {need / 2 ** 30:.0f} GB are needed next to the video")
         for p in J["patches"]: accept(p["folder"], False)
         n = U.packets(old); made = splice(old, a, [Patch(**p) for p in J["patches"]], J["first"], J["crf"], J["preset"], tick)
         send("progress", done=1, total=1)

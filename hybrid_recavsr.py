@@ -283,6 +283,7 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
 
 
 if sys.platform == "darwin":                         # Apple Silicon (mac/)
+    sys.modules.setdefault("hybrid_recavsr", sys.modules[__name__])      # (started as a program it has another name, and mac_render would load it again)
     from mac_render import render_segment, setup_engine
     from mac_faces import Mixer; FX.Mixer = Mixer
 

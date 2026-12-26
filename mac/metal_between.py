@@ -86,7 +86,6 @@ def between(A, B, t, U, D, E, n):
 # What the source changed carries its noise and compression into made frames, and detail that is moved gets a little softer. On a noisy clip made
 # frames had 34% more of the finest detail than the rendered ones next to them (NVIDIA version), and every second frame like that flickers. So each
 # band of a made frame gets the strength it has in the finished neighbours, area by area. The same as _match in hybrid_skip.py
-MATCH = True
 
 
 def _luma(x): x = x.float(); return (0.299 * x[0] + 0.587 * x[1] + 0.114 * x[2])[None].contiguous()
@@ -119,8 +118,8 @@ def matched(O, U, ea, eb):
 
 # ---------------------------------------------------------------------- which frames to render
 # what the neighbours may leave unexplained (0..255): in the worst 2% and the worst 0.25% of the 16x16 blocks, and its fine part (notches, teeth, cords)
-# in the worst 0.4% of the 8x8 blocks. First with neighbours one frame away, then two (longer gaps)
-LIMITS = (6.0, 9.0, 7.0), (4.0, 6.0, 6.0)
+# in the worst 0.4% of the 8x8 blocks.
+LIMITS = 6.0, 9.0, 7.0
 
 # frames the model sees are at most this far apart. The further apart, the softer everything it renders, and when the distance changes the picture
 # blurs and sharpens (a beard at 61% of its detail for half a second with 4). The limits for two frames away are for 3 and 4
@@ -139,25 +138,18 @@ def unexplained(D, E):
     return torch.stack(worst(E, 16, 50, 400) + worst((f * f - g * g).clamp(min=0).sqrt(), 8, 225))
 
 
-def choose(frames, wait, limits=LIMITS, gap=GAP):
+def choose(frames, wait):
     """generator: gives wait() after every few frames, returns the numbers of the frames to render: the first, the last, and between them as few
-    as possible, at most `gap` apart. Frame t may be left out if its neighbours 1 (and for longer gaps 2) frames away explain it"""
-    n = len(frames); R = torch.full((n, 2, 3), 1e9, device="mps"); near = {}
+    as possible, at most GAP apart. Frame t may be left out if its two neighbours explain it"""
+    n = len(frames); R = torch.full((n, 3), 1e9, device="mps"); near = {}
     for t in range(n):
-        near[t] = Frame(frames[t]); near.pop(t - 5, None)
-        for d in (1, 2)[:1 + (gap > 2)]:
-            m = t - d                                                        # the frame whose far neighbour just arrived
-            if m - d >= 0: R[m, d - 1] = unexplained(*change(near[m], near[m - d], near[t], False)[1:3])
+        near[t] = Frame(frames[t]); near.pop(t - 3, None)
+        if t > 1: R[t - 1] = unexplained(*change(near[t - 1], near[t - 2], near[t], False)[1:3])
         if t % 4 == 3: yield wait()
     yield wait()
-    ok = (R.cpu() < torch.tensor(limits)).all(-1).tolist(); one, two = (lambda t: ok[t][0]), (lambda t: ok[t][1]); keys = [0]
+    ok = (R.cpu() < torch.tensor(LIMITS)).all(-1).tolist(); keys = [0]
     while keys[-1] < n - 1:
-        a = keys[-1]; g = 1
-        if a + 2 < n and one(a + 1):
-            g = 2
-            if gap > 2 and a + 3 < n and two(a + 1) and two(a + 2): g = 3
-            if gap > 3 and a + 4 < n and two(a + 2) and one(a + 3): g = 4
-        keys.append(a + g)
+        a = keys[-1]; keys.append(a + (GAP if a + 2 < n and ok[a + 1] else 1))
     return keys
 
 
@@ -175,7 +167,7 @@ def lifted(rgb, keys, k):
     return (x + g * (LIFT[0] * (y - a) + LIFT[1] * (a - b))).to(rgb.dtype)[None]
 
 
-def run(engine, pieces, wait, limits=LIMITS, gap=GAP, count=None, streams=None):
+def run(engine, pieces, wait, count, streams):
     """engine.run for the pieces, but the model sees only the chosen frames; the others are made from them. Same result: every frame of
     every piece. wait: makes a mark the engine's scheduler can wait for (metal_ane.GpuMark). count: gets [rendered, all]"""
     live = {}
@@ -184,18 +176,18 @@ def run(engine, pieces, wait, limits=LIMITS, gap=GAP, count=None, streams=None):
         for piece in pieces:
             if callable(piece): yield piece; continue
             key, frames, size, seed = piece
-            keys = yield from choose(frames, wait, limits, gap); live[key] = [frames, keys, None, {}]
-            if count is not None: count[0] += len(keys); count[1] += len(frames)
+            keys = yield from choose(frames, wait); live[key] = [frames, keys, None, {}]
+            count[0] += len(keys); count[1] += len(frames)
             yield key, frames[keys], size, seed
 
     def more(key, k, rgb):
         frames, keys, last, near = live[key]; i = keys[k]; rgb = lifted(rgb, keys, k); a = keys[k - 1] if k else i
-        e = strength(rgb[0]) if MATCH and (i - a > 1 or k + 1 < len(keys) and keys[k + 1] - i > 1) else None; live[key][2] = rgb, e
+        e = strength(rgb[0]) if (i - a > 1 or k + 1 < len(keys) and keys[k + 1] - i > 1) else None; live[key][2] = rgb, e
         if k + 1 == len(keys): del live[key]
 
         def make(t, A=last):
             for j in [j for j in near if j < a]: del near[j]
             f = [near.get(j) or near.setdefault(j, Frame(frames[j])) for j in (t, a, i)]
-            m = change(*f); O = between(A[0][0], rgb[0], f[0], *m); return (matched(O, m[0], A[1], e) if MATCH else O)[None]
+            m = change(*f); O = between(A[0][0], rgb[0], f[0], *m); return matched(O, m[0], A[1], e)[None]
         return [(key, t, lambda t=t: make(t)) for t in range(a + 1, i)] + [(key, i, rgb)]
     return engine.run(chosen(), streams, more)
