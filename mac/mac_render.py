@@ -15,33 +15,59 @@ RUN_UP = 48                                         # frames before a preview, a
 
 class Kept:
     """what the model made of the pieces of the last previews, by what went in: with another setting for what comes after it, a preview needn't
-    run it again. The oldest go first"""
-    def __init__(self, most=2 * 2 ** 30): self.d, self.most, self.bytes = collections.OrderedDict(), most, 0
+    run it again. At most `most` bytes, frames of pieces that aren't finished included: room for a whole piece is set aside at its first frame. The oldest go first"""
+    def __init__(self, most=0): self.d, self.most, self.bytes, self.open, self.top, self.held = collections.OrderedDict(), most, 0, 0, 0, 0
 
     def get(self, k):
-        if k in self.d: self.d.move_to_end(k); return self.d[k]
+        if k in self.d: self.d.move_to_end(k); return self.d[k][0]
 
-    def add(self, k, L):
-        self.d[k] = L; self.bytes += self.size(L)
-        while self.bytes > self.most: self.bytes -= self.size(self.d.popitem(last=False)[1])
+    def limit(self, most): self.most = most; self._fit(0)
 
-    def clear(self): self.d.clear(); self.bytes = 0
-    size = staticmethod(lambda L: sum(x.numel() * x.element_size() for _, x in L))
+    def _fit(self, n):
+        while self.d and self.bytes + n > self.most: _, m = self.d.popitem(last=False)[1]; self.bytes -= m; self.hold(-m)
+
+    def reserve(self, n):
+        """is there room for n bytes more? Nothing has to go for a piece that is too large anyway"""
+        if self.open + n > self.most: return False
+        self._fit(n); self.bytes += n; self.open += n; self.top = max(self.top, self.bytes); return True
+
+    def add(self, k, L, n):
+        self.open -= n
+        if k in self.d: self.bytes -= n; self.hold(-n)                          # (the same pictures twice in one preview)
+        else: self.d[k] = L, n
+
+    def drop(self, n, there): self.open -= n; self.bytes -= n; self.hold(-there)      # a run that was stopped
+    def hold(self, n): self.held += n; cuda.aside = self.held                 # (what is there is no need of the render's: mac_torch.py)
+    def clear(self): self.d.clear(); self.bytes = self.open = 0; self.hold(-self.held)
+    size = staticmethod(lambda y: y.shape[1] * (y.shape[2] + -y.shape[2] % 32) * (y.shape[3] + -y.shape[3] % 32) * y.element_size())      # (cut out of whole blocks of 32)
 
 
 def through(rt, run, pieces, streams, how=()):
     """run(pieces, streams); in a preview (rt.kept) only for the pieces the model hasn't seen yet"""
-    kept = getattr(rt, "kept", None); todo, got = [], {}
+    kept = getattr(rt, "kept", None); todo = []
     if kept is None: yield from run(pieces, streams); return
+
+    def model(P, streams):
+        got = {}                                                              # piece -> [its key, frames in all, its frames, bytes of one | 0: no room]
+        try:
+            for i, j, y in run(iter([p for p, _ in P]), streams):
+                if i not in got: k, n = next((k, len(p[1])) for p, k in P if p[0] == i); b = kept.size(y); got[i] = [k, n, [], b if kept.reserve(n * b) else 0]
+                k, n, L, b = got[i]
+                if b:
+                    L.append((j, y)); kept.hold(b)
+                    if len(L) == n: kept.add(k, L, n * b); got[i][3] = 0
+                yield i, j, y
+        finally:
+            for _, n, L, b in got.values(): b and kept.drop(n * b, len(L) * b)
+
     for p in pieces:
+        if callable(p): assert p(); continue                                  # one piece at a time: the one before has left completely by now
         i, x, size, seed = p; x = torch.as_tensor(x); k = hashlib.sha1(x.cpu().contiguous().numpy()).digest(), tuple(x.shape), tuple(size), seed, str(rt.FC.options), how
         L = kept.get(k)
-        if L is None: todo.append(p); got[i] = k, len(x), []
-        for j, y in L or (): yield i, j, y
-    for i, j, y in run(iter(todo), 1 if len(todo) == 1 else streams) if todo else ():
-        k, n, L = got[i]; L.append((j, y))
-        if len(L) == n: kept.add(k, L)
-        yield i, j, y
+        if L is not None: yield from ((i, j, y) for j, y in L)
+        elif streams == 1: yield from model([(p, k)], 1)
+        else: todo.append((p, k))
+    if todo: yield from model(todo, 1 if len(todo) == 1 else streams)
 
 
 def setup_engine(rt, a):
@@ -146,7 +172,7 @@ def _render(rt, a, info, ra, info_scan, plan, A, B, out, stats):
                     if not at and keep is not None: keep.reset()
                     x = ahead[cur].pop(at)[0]; rt.waiting -= 1
                     if size != esize: x = mh @ x.float() @ mw.T
-                    x = MP.tone(x.contiguous(), u, a.tone_anchor, 3. * fix.px / 4, False).float() if fast else fix.tone(x.float(), o)
+                    x = MP.tone(x.contiguous(), u, a.tone_anchor, 3. * fix.px / 4).float() if fast else fix.tone(x.float(), o)
                     if keep is not None: x = keep(x, o, rd0.blocks[g - A])
                 if g in tail: x = torch.lerp(tail.pop(g).float(), x, min(1., max(0., (at - (H.WARM - 1)) / (H.OV - H.WARM))))
                 if g >= e: tail[g] = x.half()
@@ -169,7 +195,7 @@ def _render(rt, a, info, ra, info_scan, plan, A, B, out, stats):
         eng = engine(rt, esize) if any(p[3] == "R" for p in P) else None; streams = 1 if a.resident < 0 or sum(p[3] == "R" for p in P) == 1 else None; seen = [0, 0]
         go = (lambda p, k: SK.run(eng, p, metal_ane.GpuMark, count=seen, streams=k)) if a.skip_frames else eng and eng.run
         # (nothing kept from long stretches: there feed() waits for frames that are finished)
-        run = eng and (through(rt, go, feed(), streams, a.skip_frames) if a.resident >= 0 and n <= 500 else go(feed(), streams))
+        run = eng and (through(rt, go, feed(), streams, a.skip_frames) if n <= 500 else go(feed(), streams))
         try:
             for i, k, rgb in run or ():
                 ahead.setdefault(i, {})[k] = rgb; rt.waiting += 1; cuda.note()
@@ -179,8 +205,10 @@ def _render(rt, a, info, ra, info_scan, plan, A, B, out, stats):
         advance(1 << 60); assert cur == len(P) and not tail and not ahead; ps = post.finish()
     written, drain = writer.close(); assert written == n and U.packets(part) == n - getattr(writer, "dropped", 0), (written, n)
     os.replace(part, out); wall = time.perf_counter() - t0; frames = {k: sum(e - s for s, e, _, q in P if q == k) for k in "RT"}
+    if mix: ps["nan_count"] += int(mix.nan)
     st = dict(frames=n, src_start=A, sec=dict(R=wall), kind_frames=frames, wall_gpu_s=wall, encode_drain_s=drain, enc_busy_s=writer.enc_busy, face_frames=mix.n if mix else 0,
               writer_stall_s=writer.stall, source_mix_max=fix.mixed, grain_added=round(gr.added / max(1, (n + 49) // 50), 3) if a.grain != "off" else None, through_model=seen if a.skip_frames else None,
-              peak_reserved_gb=cuda.note() / 2 ** 30, alloc_retries=0, conv_busy_s=writer.conv_busy, **ps)
+              peak_reserved_gb=cuda.note() / 2 ** 30, alloc_retries=0,      # (Metal keeps no count of them: this is no measurement)
+              conv_busy_s=writer.conv_busy, **ps)
     Path(stats).write_text(json.dumps(st))
     H.say(f"  done: [{A}, {B}) {n}f in {wall:.0f}s, {n / wall:.2f} fps | {frames['T']}f without the model | drain {drain:.0f}s peak {st['peak_reserved_gb']:.2f} GB NaN {st['nan_count']}" + (f" | through the model {100 * seen[0] / max(1, seen[1]):.0f}%" if a.skip_frames else ""))

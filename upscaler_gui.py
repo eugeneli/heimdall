@@ -17,7 +17,7 @@ if (HERE / "portable").exists():                                 # the release f
             with open(first_run.DATA / "app.log", "a", encoding="utf8") as f: f.write(f"\n--- {time.ctime()}\n"); traceback.print_exception(kind, e, tb, file=f)
         except OSError: pass
         if not STARTED:
-            if sys.platform == "darwin": import subprocess; subprocess.run(["/usr/bin/osascript", "-e", 'display alert "Heimdall could not start." message "Details are in data/app.log."']); return
+            if sys.platform == "darwin": import subprocess; subprocess.run(["/usr/bin/osascript", "-e", f'display alert "Heimdall could not start." message "Details are in {first_run.DATA / "app.log"}."']); return
             import ctypes; ctypes.windll.user32.MessageBoxW(None, "Heimdall couldn't start. Details are in data\\app.log.", "Heimdall", 0x10)
     sys.excepthook = crashed
 if LOCAL.exists():
@@ -57,8 +57,14 @@ def build(argv):
     w = e.rootObjects()[0]; a.render.window = w; P = a.player
     if A.MAC:
         from AppKit import NSAppearance, NSApplication; mac = NSApplication.sharedApplication(); mac.setAppearance_(NSAppearance.appearanceNamed_("NSAppearanceNameDarkAqua"))      # (the title bar)
-        # not under a question about the open video ("Delete work" would mean the new one) or while a panel asks for a file
-        ui.open = lambda f: w.property("asking") or mac.modalWindow() or a.open(f)
+        # not under a question about the open video ("Delete work" would mean the new one) or while a panel asks for a file: right after that
+        wait, todo = QTimer(a), []; wait.setInterval(200)
+
+        def look():
+            if w.property("asking") or mac.modalWindow(): return wait.start()
+            wait.stop(); f = todo[-1:]; todo.clear()
+            if f: a.open(f[0])
+        wait.timeout.connect(look); ui.open = lambda f: (todo.append(f), look())
     sides = ((P.left, w.findChild(QQuickItem, "paneLeft")), (P.right, w.findChild(QQuickItem, "paneRight")))
     for s, p in sides: s.pane = p
 

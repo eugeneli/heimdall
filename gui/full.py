@@ -279,7 +279,7 @@ class Full:
         with open(f, "r+b") as h: os.fsync(h.fileno())
         name = f"c_{a:08d}_{b:08d}.mp4"; self.note_fixes(name, [p.id for p in self.fixes if not p.undo and p.lo < b and p.hi > a])
         os.replace(f, self.work / name); import shutil
-        if shutil.disk_usage(self.work).free < KEEP_FREE_GB * 2 ** 30: self.bad = "The disk is almost full. Make some room, then resume."
+        if (PM.free_gb(self.work) if MAC else shutil.disk_usage(self.work).free / 2 ** 30) < KEEP_FREE_GB: self.bad = "The disk is almost full. Make some room, then resume."
 
     def note_fixes(self, name, ids):
         self.fixed[name] = ids; t = self.work / "fixes_done.tmp"; 
@@ -350,7 +350,7 @@ class Full:
                 if not self.posed[g].is_set(): self.pose(g)
         heads(0); ready.set(); self.put(stage="starting", prep=.5, now=True); E.before = E.kernels(); E.skip = a.skip_frames
         quiet = threading.Event(); threading.Thread(target=E.watch, args=(quiet,), daemon=True).start()
-        E.load(); total = torch.cuda.get_device_properties(0).total_memory / sizing.GB; E.pts = np.load(self.d / "index.npy", mmap_mode="r")
+        E.load(); E.slow and self.put(notes=self.status.get("notes", []) + ["no_neural"]); total = torch.cuda.get_device_properties(0).total_memory / sizing.GB; E.pts = np.load(self.d / "index.npy", mmap_mode="r")
         E.learned = self.spec.get("learned", ()); a.resident = E.resident(self.spec["size"], (self.info["width"], self.info["height"]), self.spec["memory_gb"])
         torch.cuda.set_per_process_memory_fraction(min(1.0, max(.05, self.spec["memory_gb"] / total)))
         for k, s in enumerate(todo):

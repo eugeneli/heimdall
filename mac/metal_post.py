@@ -27,13 +27,10 @@ kernel void tone_down(device const XT* X [[buffer(0)]], device const uchar* S [[
     for (int d = 0; d < 16; d++) { int i = (p.y * 4 + (d >> 2)) * s[0] + p.x * 4 + (d & 3); a += CHW(S, i, n) / 127.5f - 1.0f - CHW(X, i, n); }
     D[p.y * (s[0] / 4) + p.x] = float4(a / 16.0f, 0);
 }
-kernel void tone_up(device const XT* X [[buffer(0)]], device const float4* D [[buffer(1)]], device OT* O [[buffer(2)]], device const int* s [[buffer(3)]], constant float& k [[buffer(4)]], P3) {
+kernel void tone_up(device const XT* X [[buffer(0)]], device const float4* D [[buffer(1)]], device half* O [[buffer(2)]], device const int* s [[buffer(3)]], constant float& k [[buffer(4)]], P3) {
     int n = s[0] * s[1], i = p.y * s[0] + p.x; int2 q = int2(s[0], s[1]) / 4;
     float3 v = CHW(X, i, n) + k * at<float4>(D, up(int2(p.xy), float2(q) / float2(s[0], s[1]), q)).xyz;
-#if BYTES
-    v = rint((clamp(v, -1.0f, 1.0f) + 1.0f) * 127.5f);
-#endif
-    O[i] = OT(v.x); O[i + n] = OT(v.y); O[i + 2 * n] = OT(v.z);
+    O[i] = half(v.x); O[i + n] = half(v.y); O[i + 2 * n] = half(v.z);
 }
 #endif
 // 1-D weighted sum of 2 r + 1 values along the rows (step 1) or columns, border repeated. s: w, h, r, columns?
@@ -84,10 +81,6 @@ kernel void weight(device const uchar* C [[buffer(0)]], device const uchar* S [[
 kernel void slide(device packed_short3* S [[buffer(0)]], U3 A [[buffer(1)]], U3 B [[buffer(2)]], device const int* drop [[buffer(3)]], uint i [[thread_position_in_grid]]) {
     short3 v = short3(S[i]) + short3(uchar3(A[i])); if (drop[0]) v -= short3(uchar3(B[i])); S[i] = v;
 }
-inline float4 cubic(float t) {                                                // PyTorch's bicubic weights (A = -0.75) for -1, 0, 1, 2
-    const float A = -0.75f; float a = t + 1, c = 1 - t, d = 2 - t;
-    return float4(((A * a - 5 * A) * a + 8 * A) * a - 4 * A, ((A + 2) * t - (A + 3)) * t * t + 1, ((A + 2) * c - (A + 3)) * c * c + 1, ((A * d - 5 * A) * d + 8 * A) * d - 4 * A);
-}
 kernel void steady(U3 X [[buffer(0)]], device const packed_short3* S [[buffer(1)]], device const float2* K [[buffer(2)]], device packed_uchar3* O [[buffer(3)]], device atomic_uint* cover [[buffer(4)]],
                    device const int* s [[buffer(5)]], constant float& gain [[buffer(6)]], P3) {
     int2 z = int2(s[0], s[1]), Z = int2(s[2], s[3]), o = int2(p.xy); int i = o.y * Z.x + o.x; float2 k = float2(z) / float2(Z);
@@ -115,26 +108,20 @@ inline void planes(thread float3* g, device ushort* P, int2 q, int2 Z) {
     float2 c = 0; for (int d = 0; d < 4; d++) { float y = dot(g[d], KW); P[(q.y * 2 + (d >> 1)) * Z.x + q.x * 2 + (d & 1)] = ushort(rint(y * 876.0f + 64.0f)); c += float2((g[d].z - y) / (2 * (1 - 0.0722f)), (g[d].x - y) / (2 * (1 - 0.2126f))); }
     c = rint(c * 0.25f * 896.0f + 512.0f); device ushort* C = P + Z.x * Z.y + q.y * (Z.x / 2) + q.x; C[0] = ushort(c.x); C[Z.x / 2 * (Z.y / 2)] = ushort(c.y);
 }
-#ifdef FT
-#if BYTES
-#define FRAME(i) float3(uchar3(((U3)X)[i])) / 255.0f
-#else
-#define FRAME(i) CHW(X, i, Z.x * Z.y)
-#endif
+#define FRAME(i) float3(uchar3(X[i])) / 255.0f
 #define HITS { hit = simd_sum(hit); if (simd_is_first() && hit) atomic_fetch_add_explicit(clip, hit, memory_order_relaxed); }
-kernel void finish(device const FT* X [[buffer(0)]], device const uchar4* A [[buffer(1)]], device const uchar4* B [[buffer(2)]], device const uchar* S [[buffer(3)]], device const float* N [[buffer(4)]], device ushort* P [[buffer(5)]],
+kernel void finish(U3 X [[buffer(0)]], device const uchar4* A [[buffer(1)]], device const uchar4* B [[buffer(2)]], device const uchar* S [[buffer(3)]], device const float* N [[buffer(4)]], device ushort* P [[buffer(5)]],
                    device atomic_uint* clip [[buffer(6)]], device const int* s [[buffer(7)]], device const float* f [[buffer(8)]], P3) {
     int2 z = int2(s[0], s[1]), Z = int2(s[2], s[3]); Look l = {f[0], f[1], f[2]}; float3 g[4]; uint hit = 0;
     for (int d = 0; d < 4; d++) { int2 o = int2(p.xy) * 2 + int2(d & 1, d >> 1); int i = o.y * Z.x + o.x; g[d] = grainy(clean(FRAME(i), A, B, S, o, z, Z, l, hit), N[i], l); }
     planes(g, P, int2(p.xy), Z); HITS
 }
 // the same in two halves around the moving lock: G [3, H, W] and its 10-bit luma; then the luma change V - luma(G) on R, G and B
-kernel void before_lock(device const FT* X [[buffer(0)]], device const uchar4* A [[buffer(1)]], device const uchar4* B [[buffer(2)]], device const uchar* S [[buffer(3)]], device half* G [[buffer(4)]], device float* Y [[buffer(5)]],
+kernel void before_lock(U3 X [[buffer(0)]], device const uchar4* A [[buffer(1)]], device const uchar4* B [[buffer(2)]], device const uchar* S [[buffer(3)]], device half* G [[buffer(4)]], device float* Y [[buffer(5)]],
                         device atomic_uint* clip [[buffer(6)]], device const int* s [[buffer(7)]], device const float* f [[buffer(8)]], P3) {
     int2 z = int2(s[0], s[1]), Z = int2(s[2], s[3]), o = int2(p.xy); Look l = {f[0], f[1], f[2]}; int i = o.y * Z.x + o.x, n = Z.x * Z.y; uint hit = 0;
     half3 g = half3(clean(FRAME(i), A, B, S, o, z, Z, l, hit)); G[i] = g.x; G[i + n] = g.y; G[i + 2 * n] = g.z; Y[i] = dot(float3(g), KW) * 876.0f + 64.0f; HITS
 }
-#endif
 kernel void after_lock(device const half* G [[buffer(0)]], device const short* V [[buffer(1)]], device const float* N [[buffer(2)]], device ushort* P [[buffer(3)]], device const int* s [[buffer(4)]], device const float* f [[buffer(5)]], P3) {
     int2 Z = int2(s[2], s[3]); Look l = {f[0], f[1], f[2]}; float3 g[4];
     for (int d = 0; d < 4; d++) { int i = (p.y * 2 + (d >> 1)) * Z.x + p.x * 2 + (d & 1); float3 v = CHW(G, i, Z.x * Z.y); g[d] = grainy(clamp(v + (float(V[i]) - (dot(v, KW) * 876.0f + 64.0f)) / 876.0f, 0.0f, 1.0f), N[i], l); }
@@ -169,15 +156,15 @@ class Upscale:
         return y
 
 
-def tone(x, s, k, sigma, as_bytes):
-    """hybrid_recavsr.Fixer.tone on x [3, H, W] in [-1, 1] and s uint8, H and W multiples of 4; as_bytes: result as uint8 0..255, else half"""
+def tone(x, s, k, sigma):
+    """hybrid_recavsr.Fixer.tone on x [3, H, W] in [-1, 1] and s uint8, H and W multiples of 4 -> half"""
     assert x.is_contiguous() and s.is_contiguous()
     H, W = x.shape[1:]; h, w = H // 4, W // 4; T = {torch.float16: "half", torch.float32: "float"}[x.dtype]
-    lib = _lib(_SRC, XT=T, OT="uchar" if as_bytes else "half", BYTES=int(as_bytes)); sz = ints(W, H); d, t = new(h, w, 4), new(h, w, 4); r = int(3 * sigma + .5)
+    lib = _lib(_SRC, XT=T); sz = ints(W, H); d, t = new(h, w, 4), new(h, w, 4); r = int(3 * sigma + .5)
     if (sigma,) not in _taps: g = torch.exp(-torch.arange(-r, r + 1, dtype=torch.float32) ** 2 / (2 * sigma * sigma)); _taps[sigma,] = (g / g.sum()).to("mps")
     g = _taps[sigma,]; lib.tone_down(x, s, d, sz, threads=(w, h))
     lib.line4(d, t, g, ints(w, h, r, 0), threads=(w, h)); lib.line4(t, d, g, ints(w, h, r, 1), threads=(w, h))
-    y = new(3, H, W, t=U8 if as_bytes else torch.float16); lib.tone_up(x, d, y, sz, k, threads=(W, H))
+    y = new(3, H, W, t=torch.float16); lib.tone_up(x, d, y, sz, k, threads=(W, H))
     return y
 
 
@@ -240,8 +227,8 @@ class Finish:
         self.size, self.f, self.clip = size, torch.tensor([anchor, halo, 4 * sigma], device="mps"), torch.zeros((), dtype=torch.int32, device="mps")
 
     def _in(self, x, lr):
-        """x: [H, W, 3] uint8 or [3, H, W] float in [0, 1]"""
-        h, w = lr.shape[:2]; a, b = new(h, w, 4, t=U8), new(h, w, 4, t=U8); L = _lib(_SRC, FT="uchar" if x.dtype == U8 else "float", BYTES=int(x.dtype == U8))
+        """x: [H, W, 3] uint8"""
+        h, w = lr.shape[:2]; a, b = new(h, w, 4, t=U8), new(h, w, 4, t=U8); L = _lib(_SRC)
         assert x.is_contiguous(); L.range3(lr, a, b, ints(w, h), threads=(w, h)); return L, a, b, ints(w, h, self.size[1], self.size[0])
 
     def __call__(self, x, lr, s, noise, P):

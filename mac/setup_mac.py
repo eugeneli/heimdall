@@ -17,8 +17,7 @@ F.PACKAGES = [("torch", "2.16.0"), ("torchvision", "0.29.2"), ("comfy-kitchen", 
               ("spandrel", "0.4.2"), ("opencv-python-headless", "5.1.0.95"), ("pillow", "13.0.0"), ("packaging", "26.3"), ("PySide6-Essentials", "6.12.1"), ("coremltools", "9.0"),
               *((f"pyobjc-framework-{k}", "13.1") for k in ("Cocoa", "CoreML", "Quartz", "Vision"))]
 PROFILE, NEURAL_GB = MODELS / "ane" / "profile.json", 6          # what it writes last | 4 stay, the rest is needed for a moment
-F.PACKAGES_GB, F.TORCH_INDEX = 0.35, "https://pypi.org/simple"
-F.PACKAGES_ROOM = 5 + (0 if PROFILE.exists() else NEURAL_GB / F.PACKAGES_GB)      # with the last step's room: else it would stop after all the downloads
+F.PACKAGES_GB, F.PACKAGES_ROOM, F.TORCH_INDEX = 0.35, 5, "https://pypi.org/simple"
 MIN_GB, MIN_MACOS = 24, 15
 
 
@@ -53,6 +52,9 @@ def check_mac():
     if int(v.split(".")[0]) < MIN_MACOS: raise Stop(f"Heimdall needs macOS {MIN_MACOS} or newer. This Mac has macOS {v}.")
     gb = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2 ** 30
     if gb < MIN_GB - .5: raise Stop(f"This Mac has {gb:.0f} GB of memory. Heimdall needs at least {MIN_GB} GB.")
+    # room for every step that is left, the last one too: else it would stop after all the downloads
+    need = (F.PACKAGES_GB * F.PACKAGES_ROOM if F.missing_packages() else 0) + sum(map(F.left, F.missing_files())) / 1e9 + (0 if PROFILE.exists() else NEURAL_GB)
+    if need and F.free_gb() < need + 1: raise Stop(f"Not enough free space on this Mac: {F.free_gb():.0f} GB free, about {need + 1:.0f} GB needed.")
 
 
 def neural():
@@ -68,6 +70,12 @@ def neural():
     if p.returncode or not PROFILE.exists(): raise Stop(f"Preparing the Neural Engine failed. Details are in {DATA / 'setup.log'}.")
 
 
+def awake():
+    """no idle sleep until this process ends. (Its output must not be ours: the launcher reads that until everyone has closed it)"""
+    try: return subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError: pass
+
+
 F.say, F.check_pc = say, check_mac
 
 
@@ -81,9 +89,7 @@ if __name__ == "__main__":
     except OSError: pass
     portable_env()
     if sys.argv[1:] == ["run"]:
-        # no idle sleep meanwhile. (Its output must not be ours: the launcher reads that until everyone has closed it)
-        try: subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError: pass
+        awake()
         try: from pip._vendor import truststore; truststore.inject_into_ssl()      # certificates from the keychain too, as pip does (company networks)
         except Exception: pass
     {"plan": F.plan, "run": F.run}[sys.argv[1] if len(sys.argv) > 1 else "plan"]()

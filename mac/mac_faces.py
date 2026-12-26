@@ -5,6 +5,8 @@ import hybrid_facefix as FX
 
 
 class Mixer(FX.Mixer):
+    nan = 0                                                                   # counted on the GPU, for the render's nan_count: a look at every frame would make it wait
+
     def span(self, S, fs, margin=48, step=32):
         sp = self.sp; h, w = S.shape[:2]; x = S.to(self.dev).permute(2, 0, 1)[None].float() / 255; B = []
 
@@ -18,6 +20,7 @@ class Mixer(FX.Mixer):
             if j is None: i += 1; continue
             p, q = B[i], B.pop(j); B[i] = [*snap(min(p[0], q[0]), max(p[1], q[1]) - 1, w), *snap(min(p[2], q[2]), max(p[3], q[3]) - 1, h)]; i = 0
         full = F.interpolate(x, size=(2 * h, 2 * w), mode="bicubic").clamp(0, 1)
-        for x0, x1, y0, y1 in B: full[..., y0 * 2:y1 * 2, x0 * 2:x1 * 2] = sp.m(x[..., y0:y1, x0:x1]).clamp(0, 1).float()
+        for x0, x1, y0, y1 in B:
+            y = sp.m(x[..., y0:y1, x0:x1]).clamp(0, 1).float(); self.nan = self.nan + torch.isnan(y).sum(); full[..., y0 * 2:y1 * 2, x0 * 2:x1 * 2] = y
         if tuple(full.shape[-2:]) != tuple(sp.size): full = F.interpolate(full, size=sp.size, mode="bicubic", antialias=True).clamp(0, 1)
         return full[0] * 2 - 1

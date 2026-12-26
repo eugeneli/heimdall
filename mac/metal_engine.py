@@ -57,7 +57,7 @@ def _fuse(*linears):
     return torch.cat([_weight(m) for m in linears]).contiguous(), (None if linears[0].bias is None else torch.cat([_half(m.bias) for m in linears]))
 
 
-def _rope_table(positions, dim, freqs_dim=None):
+def _rope_table(positions, dim):
     """[positions, dim / 2, 2] cos, sin on the GPU, from fp64 angles"""
     f = 1.0 / (10000.0 ** (torch.arange(0, dim, 2, dtype=torch.float64) / dim))
     a = torch.outer(torch.as_tensor(positions, dtype=torch.float64), f)
@@ -142,8 +142,6 @@ def prepare_model(model, ane=()):
     """One-time: fp16 weights on the GPU, projections of the same input fused, everything that depends only on the prompt
     computed; the original weights are dropped."""
     tm, dec = model.transformer, model.decoder
-    if getattr(tm, "_metal", None) is not None:
-        return
     tm._ane, tm.patch_embedding = ane, tm.patch_embedding.to(DEV)
     with torch.inference_mode():
         emb = tm.condition_embedder.to(DEV)
@@ -280,8 +278,6 @@ def _collapse_prompt(k, v):
     for ok in reversed(same.tolist()):
         if not ok: break
         n -= 1
-    if L - n < 32:
-        return k, v, None
     c = min(range(1, 9), key=lambda c: abs(c * math.exp(torch.tensor(math.log((L - n) / c), dtype=HALF).item()) / (L - n) - 1))
     bias = torch.zeros(n + c, dtype=HALF); bias[n:] = math.log((L - n) / c)
     return k[:, :n + c].contiguous(), v[:, :n + c].contiguous(), bias.to(k.device).view(1, 1, 1, -1)
@@ -342,13 +338,12 @@ class Stream:
         return out
 
     # ------------------------------------------------------------------ transformer
-    def step(self, tokens, noise=None):
+    def step(self, tokens):
         """generator: LQ tokens of one block (from self.lq) -> latents [1, C, T, H/16, W/16]"""
         e, tm, L = self.e, self.e.tm, self.e.tm._metal_lin
         frames, start = PREFIX_LATENTS if self.offset == 0 else BODY_LATENTS, self.offset
         h, w = e.height // 16, e.width // 16
-        if noise is None:
-            noise = self.noise(frames, (tm.in_channels, h, w), e.device)
+        noise = self.noise(frames, (tm.in_channels, h, w), e.device)
         recycle = torch.zeros_like(noise) if self.previous is None else self.previous
         embed = lambda t: tm.patch_embedding(t).flatten(2).transpose(1, 2)[0]
         x = (embed(noise) + tokens.float() + F.linear(embed(recycle).to(HALF), *L["sr"]).float()).contiguous()
@@ -383,7 +378,7 @@ class Stream:
         if i in e.ane:
             job = self.port.submit(e.workers, i, K.handover(x, tail), out)
             yield job
-            return None, job.result()
+            return None, job.y
         if tail is not None: K.add_(x, tail)
         return e.after_attention(i, x, F.linear(out, *b.out), gate), None
 
@@ -476,25 +471,21 @@ class Engine:
             torch.mps.empty_cache()
 
     def _finish(self, gen):
-        """run one generator to its end"""
         try:
             while True:
-                self._wait([next(gen)])
+                self._wait(next(gen))
         except StopIteration as e:
             return e.value
 
-    def _wait(self, jobs):
-        with self.workers.cv:
-            for j in jobs:                                                    # a mark nobody waits for on a thread yet
-                if isinstance(j, A.GpuMark) and not getattr(j, "queued", False): j.queued = True; self.workers.put(j)
-            self.workers.cv.wait_for(lambda: any(j.done for j in jobs))
-        for j in jobs:
-            if j.error: raise j.error
+    def _wait(self, job):
+        if isinstance(job, A.GpuMark): self.workers.put(job)
+        with self.workers.cv: self.workers.cv.wait_for(lambda: job.done)
+        if job.error: raise job.error
 
-    def step(self, lq, noise=None):
+    def step(self, lq):
         """[1, 3, frames, H, W] -> latents"""
         s = self._stream(0)
-        return self._finish(s.step(self._finish(s.lq(lq[0].transpose(0, 1))), noise))
+        return self._finish(s.step(self._finish(s.lq(lq[0].transpose(0, 1)))))
 
     def decode(self, latents, lq):
         out, at, s = [], 0, self._stream(0)

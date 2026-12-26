@@ -1,4 +1,4 @@
-"""Fits the engine to this Mac, once (about a minute, plus 7 to prepare the Neural Engine models the first time):
+"""Fits the engine to this Mac, once (about 3 minutes; again with the models there: one):
   1. attention kernels: the fastest tile shape
   2. what follows the self-attention in a block: seconds on the GPU and on the Neural Engine
   3. for how many blocks the Neural Engine does that, so that both chips finish together
@@ -84,14 +84,14 @@ def run(files, on=lambda share, text: None):
         print(f"  GPU only: {t:.2f} s per 8 frames at {W}x{H}; per block, after the self-attention: {gpu * 1e3:.1f} ms; everything else {rest:.2f} s", flush=True)
         try:
             import CoreML, coremltools                                       # noqa: F401
-            from ane_build import build, compile_all
+            from ane_build import build
             e.release(False)                                                  # the GPU-only engine fills 14 GB, Core ML needs some too
             on(.1, "Preparing the Neural Engine"); build(tm, [0], raw); w = A.Workers(); port = A.Port()
             def call():
                 j = port.submit(w, 0, K.handover(x), o)
                 with w.cv: w.cv.wait_for(lambda: j.done)
                 if j.error: raise j.error
-                return j.result()
+                return j.y
             y, ref = call(), torch.cat(gpu_tail(e, 0, x, o), 1); err = float((y.float() - ref.float()).norm() / ref.float().norm())
             for _ in range(5): call()
             c = -(-2 * e.span // A.TOKENS); g = list(A.log)[-5 * c:]; ane = min(sum(b - a for a, b in g[i:i + c]) for i in range(0, 5 * c, c))      # without the hand-off: two jobs overlap there
@@ -102,7 +102,7 @@ def run(files, on=lambda share, text: None):
                 if max(g, a) > .9 * t: n = 0; print("  not worth it here: GPU only")
             if n:
                 build(tm, range(n), raw, lambda k: on(.1 + .4 * k / n, "Preparing the Neural Engine")); a = time.perf_counter()
-                on(.5, "Preparing the Neural Engine"); compile_all(range(n), lambda k: on(.5 + .5 * k / n, "Preparing the Neural Engine"))
+                on(.5, "Preparing the Neural Engine"); A.load_all(range(n), lambda k: on(.5 + .5 * k / n, "Preparing the Neural Engine"))
                 print(f"  compiled in {time.perf_counter() - a:.0f} s", flush=True)
         except Exception as x:
             if getattr(x, "ended", False): raise
