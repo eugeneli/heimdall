@@ -934,7 +934,7 @@ class App(QObject):
             if tuple(b["key"][1]) == size: self.job["build"] = b["id"]; self.engine.send(cmd="cancel", id=b["id"])
             else: self.engine.close(now=True); self.engine, self.loaded, swapped = None, False, True
         if self.engine is None:
-            g = read_gpu(); need = self.peak(size)
+            g = read_gpu(); need = self.peak(size); swapped = swapped or bool(self.old_engine and self.old_engine.p.poll() is None)      # our own, still closing
             if need > g["free"] + 0.8 and not swapped:       # (Windows can move the desktop's own memory aside, not a game's)
                 self.notice("engine", f"Other programs are using {g['total'] - g['free']:.1f} GB of {'' if MAC else 'GPU '}memory. Close some if this preview is slow.")
             self._start_engine()
