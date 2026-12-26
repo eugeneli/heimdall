@@ -133,7 +133,8 @@ def load(transformer, decoder, prompt, ane=None):
     m = loader.load(transformer, decoder, prompt, device=torch.device("cpu"))
     p = A.profile()
     if p: K.TILES.update({int(k): tuple(v) for k, v in p["tiles"].items()})
-    prepare_model(m, A.available(p and p["blocks"]) if ane is None else range(ane))
+    n = p["blocks"] if p else 0 if A.saved().get("failed") else None        # (it failed just now: not with older models either)
+    prepare_model(m, A.available(n) if ane is None else range(ane))
     return m
 
 

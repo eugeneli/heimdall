@@ -16,14 +16,25 @@ from first_run import APP, DATA, MODELS, ROOT, Stop
 F.PACKAGES = [("torch", "2.16.0"), ("torchvision", "0.29.2"), ("comfy-kitchen", "0.2.42"), ("av", "19.0.2"), ("numpy", "2.5.4"), ("scipy", "1.18.1"), ("safetensors", "0.8.0"),
               ("spandrel", "0.4.2"), ("opencv-python-headless", "5.1.0.95"), ("pillow", "13.0.0"), ("packaging", "26.3"), ("PySide6-Essentials", "6.12.1"), ("coremltools", "9.0"),
               *((f"pyobjc-framework-{k}", "13.1") for k in ("Cocoa", "CoreML", "Quartz", "Vision"))]
-F.PACKAGES_GB, F.PACKAGES_ROOM, F.TORCH_INDEX = 0.35, 5, "https://pypi.org/simple"
 PROFILE, NEURAL_GB = MODELS / "ane" / "profile.json", 6          # what it writes last | 4 stay, the rest is needed for a moment
+F.PACKAGES_GB, F.TORCH_INDEX = 0.35, "https://pypi.org/simple"
+F.PACKAGES_ROOM = 5 + (0 if PROFILE.exists() else NEURAL_GB / F.PACKAGES_GB)      # with the last step's room: else it would stop after all the downloads
 MIN_GB, MIN_MACOS = 24, 15
 
 
 def popen(*a, creationflags=0, **k): return subprocess.Popen(*a, **k)
 
 
+def free_gb():
+    """room as the Finder shows it: with what macOS clears away when it's needed. (No package for that is there yet, so its script tool is asked)"""
+    free = shutil.disk_usage(ROOT).free / 1e9
+    ask = ('ObjC.import("Foundation"); function run(a) { const r = Ref(); $.NSURL.fileURLWithPath(a[0]).getResourceValueForKeyError(r, '
+           '"NSURLVolumeAvailableCapacityForImportantUsageKey", null); return r[0].js }')
+    try: return max(free, int(subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", ask, str(ROOT)], capture_output=True, text=True, timeout=20).stdout) / 1e9)
+    except (OSError, ValueError, subprocess.SubprocessError): return free
+
+
+F.free_gb = free_gb
 F.subprocess = types.SimpleNamespace(**{**vars(subprocess), "Popen": popen})
 tell = F.say
 
@@ -53,7 +64,8 @@ def neural():
         for l in p.stdout:
             try: tell("share", done=json.loads(l)["share"], total=1)
             except (ValueError, KeyError, TypeError): log.write(l); log.flush()
-    if p.wait() or not PROFILE.exists(): raise Stop(f"Preparing the Neural Engine failed. Details are in {DATA / 'setup.log'}.")
+    if p.wait() == 3: raise Stop("Heimdall doesn't work on this Mac's chip yet.")
+    if p.returncode or not PROFILE.exists(): raise Stop(f"Preparing the Neural Engine failed. Details are in {DATA / 'setup.log'}.")
 
 
 F.say, F.check_pc = say, check_mac
@@ -67,4 +79,11 @@ def portable_env():
 if __name__ == "__main__":
     try: os.setpgrp()                                               # the launcher ends pip and all with one signal
     except OSError: pass
-    portable_env(); {"plan": F.plan, "run": F.run}[sys.argv[1] if len(sys.argv) > 1 else "plan"]()
+    portable_env()
+    if sys.argv[1:] == ["run"]:
+        # no idle sleep meanwhile. (Its output must not be ours: the launcher reads that until everyone has closed it)
+        try: subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError: pass
+        try: from pip._vendor import truststore; truststore.inject_into_ssl()      # certificates from the keychain too, as pip does (company networks)
+        except Exception: pass
+    {"plan": F.plan, "run": F.run}[sys.argv[1] if len(sys.argv) > 1 else "plan"]()

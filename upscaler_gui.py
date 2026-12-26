@@ -55,6 +55,10 @@ def build(argv):
     e.load(QUrl.fromLocalFile(str(HERE / "gui" / "qml" / "Main.qml")))            # (loadData deadlocks with Python types)
     if not e.rootObjects(): raise RuntimeError("the window could not be built")
     w = e.rootObjects()[0]; a.render.window = w; P = a.player
+    if A.MAC:
+        from AppKit import NSAppearance, NSApplication; mac = NSApplication.sharedApplication(); mac.setAppearance_(NSAppearance.appearanceNamed_("NSAppearanceNameDarkAqua"))      # (the title bar)
+        # not under a question about the open video ("Delete work" would mean the new one) or while a panel asks for a file
+        ui.open = lambda f: w.property("asking") or mac.modalWindow() or a.open(f)
     sides = ((P.left, w.findChild(QQuickItem, "paneLeft")), (P.right, w.findChild(QQuickItem, "paneRight")))
     for s, p in sides: s.pane = p
 

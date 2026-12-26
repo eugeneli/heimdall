@@ -191,7 +191,7 @@ class StaticLock:
     def __init__(self, put, lr, n, thr, gain):
         self.put, self.lr, self.N, self.gain, self.got, self.t, self.buf = put, lr, n, gain, 0, 0, {}
         self.thr = torch.tensor(thr, device="mps"); self.far = thr[1] * 1.5; self.cover = torch.zeros((), dtype=torch.int32, device="mps"); self.Y = None
-        if (5,) not in _taps: _taps[5,] = (torch.tensor([.5, 1, 1, 1, .5]) / 4).to("mps")
+        if "box" not in _taps: _taps["box"] = (torch.tensor([.5, 1, 1, 1, .5]) / 4).to("mps")
 
     def __call__(self, frames):                   # [T, H, W, 3] uint8, in order
         for f in frames:
@@ -222,7 +222,7 @@ class StaticLock:
         wide(b, a, c, 10, 0)                      # 6 pixels of margin around motion, and the erosion by 4 of an opening ...
         wide(c, a, b, 4, 1)                       # ... whose dilation gives what is static: b
         wide(b, a, c, 4, 1); L.sum9(c, a, s, **g)  # eroded by 4 again, then feathered
-        L.line1(r, p, _taps[5,], ints(w, h, 2, 0), **g); L.line1(p, q, _taps[5,], ints(w, h, 2, 1), **g)
+        L.line1(r, p, _taps["box"], ints(w, h, 2, 0), **g); L.line1(p, q, _taps["box"], ints(w, h, 2, 1), **g)
         k = new(h, w, 2); L.weight(a, b, r, q, k, s, **g); y = new(H, W, 3, t=U8)
         L.steady(f, self.S, k, y, self.cover, ints(w, h, W, H), self.gain, threads=(W, H))
         return y

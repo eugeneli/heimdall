@@ -1,6 +1,6 @@
 """What the window and its helper processes ask macOS for: the counterparts of the Windows calls in app.py, render.py, full.py, live.py and media.py.
 No torch, no Qt."""
-import ctypes, fcntl, functools, hashlib, mmap, os, signal, subprocess, sys, threading, time
+import ctypes, fcntl, functools, hashlib, mmap, os, shutil, signal, subprocess, sys, threading, time
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +25,7 @@ def gpu():
 
 # ============================================================================================== processes
 class Group:
-    """a helper process and all its children (it leads a process group of its own). Its own end when the window is gone comes from its closed stdin"""
+    """a helper process and all its children (it leads a process group of its own). The engine ends when its stdin closes with the window; a render goes on, and the next window finds it"""
     def __init__(self, pid): self.pid = pid
     def release(self): self.pid = None                                        # they outlive this window
 
@@ -99,6 +99,13 @@ def volume(path):
     return p.name or "the Mac's disk"
 
 
+def free_gb(path):
+    """room for new files, as the Finder shows it: with what macOS clears away when it's needed (caches, local snapshots)"""
+    from Foundation import NSURL
+    free = shutil.disk_usage(path).free; ok, n, _ = NSURL.fileURLWithPath_(str(path)).getResourceValue_forKey_error_(None, "NSURLVolumeAvailableCapacityForImportantUsageKey", None)
+    return max(free, int(n) if ok and n else 0) / GB                          # (other disks may say 0)
+
+
 def show_file(path): subprocess.Popen(["/usr/bin/open", "-R", str(path)])
 
 
@@ -108,6 +115,8 @@ def dialog(title, save, kinds):
     from Foundation import NSURL
     NSApp.activateIgnoringOtherApps_(True)
     if save:
+        stem, k = save.stem, 2                                                # a free name: the panel would offer to replace the file, and we never do
+        while save.exists(): save = save.with_name(f"{stem} ({k}){save.suffix}"); k += 1
         p = NSSavePanel.savePanel(); p.setNameFieldStringValue_(save.name); p.setDirectoryURL_(NSURL.fileURLWithPath_(str(save.parent)))
         p.setAllowedFileTypes_(["mp4"])
     else: p = NSOpenPanel.openPanel(); p.setCanChooseDirectories_(False); p.setAllowsMultipleSelection_(False); p.setAllowedFileTypes_([k.split(".")[-1] for k in kinds]); p.setAllowsOtherFileTypes_(True)

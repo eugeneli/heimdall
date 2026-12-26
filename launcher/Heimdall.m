@@ -5,9 +5,10 @@
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <signal.h>
+#import <sys/file.h>
 #import <sys/xattr.h>
 
-static NSString *Root, *Res;
+static NSString *Root, *Res; static NSURL *Me;                                    // Me: this program, also after the .app was moved
 static NSColor *rgb(int r, int g, int b) { return [NSColor colorWithSRGBRed:r / 255. green:g / 255. blue:b / 255. alpha:1]; }
 static NSString *in(NSString *p) { return [Root stringByAppendingPathComponent:p]; }
 static NSString *text(NSString *f) { return [NSString stringWithContentsOfFile:f encoding:NSUTF8StringEncoding error:nil] ?: @""; }
@@ -23,11 +24,12 @@ static int window(int argc, char **argv) {
     a[n] = NULL; return run(n, a);
 }
 
-// starts over as the window: a fresh process image, but the same app to macOS
+// starts over as the window: a fresh process image, but the same app to macOS. Comes back only if that fails
 static void become(int argc, char **argv) {
-    char me[4096]; uint32_t size = sizeof me; _NSGetExecutablePath(me, &size); char *a[64]; int n = 0; a[n++] = me; a[n++] = "--window";
+    char me[4096]; uint32_t size = sizeof me; _NSGetExecutablePath(me, &size); if (Me.path) strlcpy(me, Me.path.fileSystemRepresentation, sizeof me);
+    char *a[64]; int n = 0; a[n++] = me; a[n++] = "--window";
     for (int i = 1; i < argc && n < 63; i++) if (strncmp(argv[i], "-psn", 4)) a[n++] = argv[i];
-    a[n] = NULL; execv(me, a); perror("execv"); exit(1);
+    a[n] = NULL; execv(me, a); perror("execv");
 }
 
 // is a render going on without a window? Its files must stay as they are
@@ -35,6 +37,12 @@ static BOOL rendering(void) {
     NSTask *t = [NSTask new]; t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/pgrep"]; t.arguments = @[@"-f", in(@"app/gui/full.py")]; t.standardOutput = [NSPipe pipe];
     if (![t launchAndReturnError:nil]) return NO;
     [t waitUntilExit]; return t.terminationStatus == 0;
+}
+
+// is the window open (another copy of the app)? It holds this lock (upscaler_gui.py)
+static BOOL opened(void) {
+    int f = open(in(@"data/window.lock").fileSystemRepresentation, O_RDWR); if (f < 0) return NO;
+    BOOL held = flock(f, LOCK_EX | LOCK_NB) != 0; close(f); return held;
 }
 
 // copies what is newer in the .app ("app" and "python", each with a stamp that says which build it is). nil or what went wrong
@@ -45,6 +53,7 @@ static NSString *unpack(void) {
         NSString *stamp = [what stringByAppendingString:@"/stamp"], *to = in(what), *part = [to stringByAppendingString:@".part"];
         if ([text(in(stamp)) isEqual:text([Res stringByAppendingPathComponent:stamp])]) continue;
         if (rendering()) return nil;                                              // next time
+        if (opened()) return @"Heimdall is open. Quit it, then try again.";
         [fm removeItemAtPath:part error:nil];
         if (![fm copyItemAtPath:[Res stringByAppendingPathComponent:what] toPath:part error:&e]) return e.localizedDescription;
         for (NSString *f in [fm enumeratorAtPath:part]) removexattr([part stringByAppendingPathComponent:f].fileSystemRepresentation, "com.apple.quarantine", XATTR_NOFOLLOW);   // (macOS asked about the app itself)
@@ -69,7 +78,7 @@ static NSString *unpack(void) {
 @interface Setup : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @end
 @implementation Setup {
-    int argc; char **argv; NSWindow *win; NSTextField *step, *detail; Bar *bar; NSButton *go, *stop; NSTask *job; NSMutableArray *seen; double got, lastD, lastT; NSString *base; NSMutableArray *files;
+    int argc; char **argv; NSWindow *win; NSTextField *step, *detail; Bar *bar; NSButton *go, *stop; NSTask *job; NSMutableArray *seen; double got, lastD, lastT; NSString *base; NSMutableArray *files; BOOL unpacked;
 }
 - (instancetype)initWith:(int)c args:(char **)v { self = [super init]; argc = c; argv = v; files = [NSMutableArray new]; return self; }
 
@@ -87,8 +96,11 @@ static NSString *unpack(void) {
     step = [self label:NSMakeRect(28, 134, 464, 38) size:13.5 bold:NO color:rgb(236, 236, 240)]; bar = [[Bar alloc] initWithFrame:NSMakeRect(28, 126, 464, 6)]; [win.contentView addSubview:bar];
     detail = [self label:NSMakeRect(28, 58, 464, 60) size:12 bold:NO color:rgb(150, 150, 160)];
     go = [self button:@"Download" x:392 action:@selector(begin)]; go.keyEquivalent = @"\r"; stop = [self button:@"Close" x:392 action:@selector(close)];
-    [self offer:nil]; bar.hidden = YES; step.stringValue = @"Starting…"; [win center]; [win makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ NSString *e = unpack(); dispatch_async(dispatch_get_main_queue(), ^{ if (e) [self fail:e]; else [self plan]; }); });
+    [self start]; [win center]; [win makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES];
+}
+- (void)start {
+    [self offer:nil]; bar.hidden = YES; step.stringValue = @"Starting…"; detail.stringValue = @"";
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ NSString *e = unpack(); dispatch_async(dispatch_get_main_queue(), ^{ if (e) [self fail:e]; else { self->unpacked = YES; [self plan]; } }); });
 }
 - (void)application:(NSApplication *)a openFiles:(NSArray<NSString *> *)f { [files addObjectsFromArray:f]; [a replyToOpenOrPrint:NSApplicationDelegateReplySuccess]; }
 - (void)offer:(NSString *)t { go.hidden = !t; if (t) go.title = t; NSRect r = stop.frame; r.origin.x = t ? 280 : 392; stop.frame = r; }
@@ -121,7 +133,7 @@ static NSString *unpack(void) {
         else if ([ev isEqual:@"need"]) {
             BOOL pk = [last[@"packages"] intValue] > 0, fs = [last[@"files"] count] > 0;
             self->step.stringValue = [NSString stringWithFormat:@"Heimdall needs to download its %@ (%.1f GB) before it can start.", pk && fs ? @"models and components" : pk ? @"components" : @"models", [last[@"gb"] doubleValue]];
-            self->detail.stringValue = @"Then it prepares itself for this Mac, once. That takes about 3 minutes."; [self offer:@"Download"];
+            self->detail.textColor = rgb(150, 150, 160); self->detail.stringValue = @"Then it prepares itself for this Mac, once. That takes about 3 minutes."; [self offer:@"Download"];
         } else [self fail:last[@"text"] ?: @"Heimdall's setup couldn't start. Download Heimdall again."];
     }];
 }
@@ -136,6 +148,7 @@ static NSString *unpack(void) {
 }
 
 - (void)begin {
+    if (!unpacked) { [self start]; return; }                                      // ("Try again" after a full disk)
     seen = [NSMutableArray new]; got = lastD = lastT = 0; base = @""; [self offer:nil]; stop.title = @"Cancel"; bar.hidden = NO; bar.busy = YES; detail.stringValue = @""; detail.textColor = rgb(150, 150, 160);
     __block NSString *err = nil; __block BOOL ready = NO;
     [self run:@"run" line:^(NSDictionary *m) {
@@ -157,7 +170,7 @@ static NSString *unpack(void) {
 - (void)launch {
     char *a[64]; int n = 0; for (int i = 0; i < argc && n < 40; i++) a[n++] = argv[i];
     for (NSString *f in files) if (n < 60) a[n++] = strdup(f.fileSystemRepresentation);
-    become(n, a);
+    become(n, a); [self fail:@"Heimdall can't find itself. Quit it and open it again."];
 }
 - (void)close { [win performClose:nil]; }
 - (void)windowWillClose:(NSNotification *)n { [NSApp terminate:nil]; }
@@ -167,7 +180,7 @@ static NSString *unpack(void) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         NSURL *s = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask][0]; const char *other = getenv("HEIMDALL_ROOT");       // (another folder: for tests)
-        Root = other ? @(other) : [s.path stringByAppendingPathComponent:@"Heimdall"]; Res = NSBundle.mainBundle.resourcePath;
+        Root = other ? @(other) : [s.path stringByAppendingPathComponent:@"Heimdall"]; Res = NSBundle.mainBundle.resourcePath; Me = NSBundle.mainBundle.executableURL.fileReferenceURL;
         if (argc > 1 && !strcmp(argv[1], "--window")) return window(argc, argv);
         NSApplication *app = NSApplication.sharedApplication; app.activationPolicy = NSApplicationActivationPolicyRegular;
         NSMenu *bar = [NSMenu new], *m = [NSMenu new]; NSMenuItem *i = [NSMenuItem new]; [m addItemWithTitle:@"Quit Heimdall" action:@selector(terminate:) keyEquivalent:@"q"]; i.submenu = m; [bar addItem:i]; app.mainMenu = bar;
