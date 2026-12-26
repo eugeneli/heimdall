@@ -36,9 +36,10 @@ Item {
         Rectangle { y: 56; height: 10; width: Math.max(5, (modelData.hi - modelData.lo) / App.total * t.width); radius: Math.min(3, width / 2); color: Theme.fixed; x: Math.max(0, Math.min(t.width - width, modelData.lo / App.total * t.width)) }
     }
     Repeater {                                                               // what "Render" leaves out
-        model: App.partInfo.on && !root.fixing ? [[0, App.partInfo.lo], [App.partInfo.hi, App.total]] : []
+        readonly property bool mac: Qt.platform.os === "osx"                 // there the edges are where the white line was
+        model: !App.partInfo.on || root.fixing ? [] : mac ? [[0, App.partInfo.lo / t.span], [(App.partInfo.hi - 1) / t.span, 1]] : [[0, App.partInfo.lo / App.total], [App.partInfo.hi / App.total, 1]]
         Rectangle {
-            y: 0; height: 66; color: "#b8151516"; x: modelData[0] / App.total * t.width; width: (modelData[1] - modelData[0]) / App.total * t.width; visible: width > 0
+            y: 0; height: 66; color: "#b8151516"; x: modelData[0] * t.width; width: (modelData[1] - modelData[0]) * t.width; visible: width > 0
             Rectangle { width: 2; height: 66; color: Theme.accent; x: index ? 0 : parent.width - 2 }
         }
     }
