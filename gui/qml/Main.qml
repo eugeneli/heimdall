@@ -300,7 +300,7 @@ Window {
             }
             Row {
                 id: sbr; y: 17; spacing: 8; anchors.right: parent.right
-                Btn { visible: root.going; icon: Render.awake ? "eye" : "eye_off"; primary: Render.awake; readonly property string pc: Qt.platform.os === "osx" ? "Mac" : "PC"; hint: Render.awake ? "Keeps the " + pc + " awake until the render is done" : "The " + pc + " may sleep, which pauses the render"; onClicked: Render.setAwake(!Render.awake) }
+                Btn { visible: root.going; icon: Render.awake ? "eye" : "eye_off"; primary: Render.awake; readonly property string machine: Qt.platform.os === "osx" ? "Mac" : "PC"; hint: Render.awake ? "Keeps the " + machine + " awake until the render is done" : "The " + machine + " may sleep, which pauses the render"; onClicked: Render.setAwake(!Render.awake) }
                 Btn { visible: root.going; icon: "live"; primary: root.rd.liveOn; hint: root.rd.liveOn ? "Live preview: on" : "Live preview: off"; onClicked: Render.setLive(!root.rd.liveOn) }
                 Btn { visible: root.rd.state === "running"; icon: App.marked ? "check" : "flag"; hint: App.marked ? "Marked to check later" : "Mark for fixing (M)"; onClicked: App.markSpot() }
                 Btn { visible: root.going; text: "Pause"; icon: "pause"; active: root.rd.state !== "pausing"; hint: "Frees the GPU. You can go on later, even after a restart."; onClicked: Render.pause() }

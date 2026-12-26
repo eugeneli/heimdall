@@ -27,6 +27,9 @@ for x in "cd": ui.open(x + ".mp4")
 ok(not wait(lambda: len(got) > 1, .6), "not under a question about the open one"); q.setProperty("visible", False); ok(wait(lambda: got[1:] == ["d.mp4"]) and not wait(lambda: len(got) > 2, .5), "but after it, the last one")
 a.engine = 1
 for k in range(2): a._engine(1, dict(event="note", id=None, kind="no_neural")); ok(("no_neural" in a.notices) == (not k), "told once that the Neural Engine isn't working"); a.notices.clear()
+def items(o): return [o] + [x for k in o.childItems() for x in items(k)]
+hints = [str(o.property(k)) for o in items(w.contentItem()) for k in ("text", "hint", "help", "title") if o.property(k)]
+ok(any("the Mac awake" in h or "The Mac may sleep" in h for h in hints) and not [h for h in hints if "QMLTYPE" in h or "undefined" in h or "PC" in h.split()], [h for h in hints if "QMLTYPE" in h or "PC" in h.split()])
 a.engine = None; r = a.render; keep = r.state, r.st, r.spec, r.stretch, a.info; r.state, a.info = "running", True; r.spec, r.stretch = lambda: {}, lambda: (0, 1000)
 left = [(setattr(r, "st", dict(total=1000, done=400, stage="upscaling", fps=.1, fresh=600, waiting=w)), r._info()["left"])[1] for w in (0, 300)]; r.state, r.st, r.spec, r.stretch, a.info = keep
 ok(left == [A.S.time_text(6000, False) + " left", A.S.time_text(3000, False) + " left"], left)
@@ -41,11 +44,14 @@ class Panel:
     def __getattr__(s, k): return lambda *a: None
 
 
-real, AppKit.NSSavePanel = AppKit.NSSavePanel, Panel
+real, AppKit.NSSavePanel = AppKit.NSSavePanel, Panel; told = []
+AppKit.NSAlert = NS(alloc=lambda: NS(init=lambda: NS(setMessageText_=told.append, beginSheetModalForWindow_completionHandler_=lambda *a: None)))
 for k in ("X.mp4", "X (2).mp4", "Y.mp4"): PM.dialog("", T / "X.mp4", []); (T / k).write_bytes(b"1")
 AppKit.NSSavePanel = real; ok(names == ["X.mp4", "X (2).mp4", "X (3).mp4"], names); 
 v = PM._no_replacing(); from Foundation import NSURL; tell = lambda n: v.panel_validateURL_error_(None, NSURL.fileURLWithPath_(str(T / n)), None)
-ok(tell("new.mp4")[0] and not tell("X.mp4")[0] and "Choose another name" in tell("X.mp4")[1].localizedDescription(), "a name that is taken is refused before the panel offers to replace the file")
+first = lambda n: v.panel_userEnteredFilename_confirmed_(NS(directoryURL=lambda: NSURL.fileURLWithPath_(str(T))), n, False)
+ok(first("new") == "new" and not told and first("X") is first("X.mp4") is None and len(told) == 2 and "Choose another name" in told[0], "a name that is taken is refused, with or without its ending")
+ok(tell("new.mp4")[0] and not tell("X.mp4")[0] and "Choose another name" in tell("X.mp4")[1].localizedDescription(), "and once more at the end")
 
 # ---- room on the disk: with what macOS clears away, before a render and during one
 sys.argv = ["x", str(T / "data")]; import full, setup_mac as Q; GB = 2 ** 30; room = lambda gb: setattr(shutil, "disk_usage", lambda p: NS(free=gb * GB, total=1, used=1)); real = shutil.disk_usage; room(0)
