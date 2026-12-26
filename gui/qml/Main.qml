@@ -5,7 +5,7 @@ Window {
     id: root
     width: Math.min(1480, Screen.desktopAvailableWidth - 60); height: Math.min(900, Screen.desktopAvailableHeight - 60)
     minimumWidth: 900; minimumHeight: 560
-    flags: Qt.Window | Qt.FramelessWindowHint                      // our header is the title bar (gui/frame.py)
+    flags: Qt.platform.os === "osx" ? Qt.Window : Qt.Window | Qt.FramelessWindowHint      // our header is the title bar (gui/frame.py); a Mac window has its own above it
     visible: true; color: Theme.bg; title: App.isOpen ? App.fileName + " - Heimdall" : "Heimdall"
     property bool settingsOpen: false
     property int settingsTick: 0                                    // goes up when any setting moved: the rows read theirs again
@@ -14,6 +14,7 @@ Window {
     readonly property var job: App.jobInfo
     readonly property var rd: Render.info
     readonly property bool going: rd.state === "waiting" || rd.state === "running" || rd.state === "pausing"
+    readonly property bool asking: leaving.visible || saving.visible      // (a video from the Dock has to wait then too: upscaler_gui.py)
     readonly property bool keysFree: App.isOpen && !menuOwner && !Render.live && !leaving.visible && !saving.visible && Fixer.info.state !== "pick"
     readonly property bool fixing: Fixer.info.state === "draw" || Fixer.info.state === "make"
     property bool quitting: false; property bool deleting: false

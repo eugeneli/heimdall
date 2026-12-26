@@ -71,7 +71,7 @@ def pictures_ok(mean, src, pts):
 class Engine:
     def __init__(self):
         self.rt = None; self.lean, self.tight, self.learned, self.skip = False, set(), (), False; self.cancel = threading.Event()
-        self.id = None; self.before = self.compiled = 0
+        self.id = None; self.before = self.compiled = 0; self.kept = None
 
     # ---- progress
     def kernels(self):
@@ -118,7 +118,9 @@ class Engine:
     def fit_to_mac(self, files):
         """Apple Silicon: once per Mac, and again after an update of macOS, the Neural Engine's part of the model is made (some minutes)"""
         import metal_ane, calibrate
-        if not metal_ane.profile(): calibrate.run(files, lambda x, _: (self.check(), send("progress", id=self.id, stage="optimizing", done=round(1000 * x), total=1000)))
+        if metal_ane.profile(): return
+        try: calibrate.run(files, lambda x, _: (self.check(), send("progress", id=self.id, stage="optimizing", done=round(1000 * x), total=1000)))
+        except calibrate.Unsupported as e: print(e, flush=True); raise Problem(BROKEN)
 
     def heads(self, src, a, b, d):
         """Mac: the search for heads the face detector missed, as before a full render, so that a preview has the same faces"""
@@ -136,12 +138,12 @@ class Engine:
         """Mac: faces are tracked over the whole shot (a long one: 100 frames around the preview, at least 50; 25 are too few), as in the full render: a face found later is
         followed back, one that is there already keeps its track. Returns (weights, [first, end) of the shot that was looked at)"""
         import numpy as np, recavsr_util as U; from concurrent.futures import ThreadPoolExecutor
-        self.say("faces"); FX = self.FX; e = min([c for c in cuts if c >= b] + [n]); skip = np.zeros(n, bool)
+        self.say("faces"); FX = self.FX; limit = FX.LO if small else 0; e = min([c for c in cuts if c >= b] + [n]); skip = np.zeros(n, bool)
         near = lambda m, g=1: (max(s, (a - m) // g * g), min(e, -(-(b + m) // g) * g)) if e - s > self.WHOLE else (s, e)
-        old = [tuple(map(int, x.name.split("_")[1:3])) for x in work.glob(f"shot_*_{int(small)}") if list(x.glob("dense_*.json"))]; p, q = near(50)
+        old = [tuple(map(int, x.name.split("_")[1:3])) for x in work.glob(f"shot_*_{limit}") if list(x.glob("dense_*.json"))]; p, q = near(50)
         lo, hi = next((x for x in old if s <= x[0] <= p and q <= x[1] <= e), near(100))      # a preview nearby has looked at it already
         for p, q, k in plan: skip[p:q] = k == "T"
-        d = work / f"shot_{lo}_{hi}_{int(small)}"; d.mkdir(exist_ok=True); U.drop_broken(d)
+        d = work / f"shot_{lo}_{hi}_{limit}"; d.mkdir(exist_ok=True); U.drop_broken(d)
         with ThreadPoolExecutor(1) as ex:                                      # both at once: one needs the CPU, the other the GPU
             scan = ex.submit(FX._scan_dense, src, n, skip, lo, hi, d)
             if small: self.heads(src, *near(200, 250), work.parent)            # (this one mostly takes time to start, so it goes further)
@@ -205,10 +207,17 @@ class Engine:
             i = U.probe(m["file"]); wh = (i["width"], i["height"]); self.learned = m.get("learned", ())
             # each size once more with all of the model waiting in normal memory
             tries = [(s, lean) for s in sizes for lean in (False, True) if not lean or self.resident(s, wh, m["memory_gb"]) >= 0]
+            if MAC:
+                from mac_render import Kept
+                self.kept = self.rt.kept = self.kept or Kept()                 # another grain, detail or output size needs no new run of the model
             for k, (size, self.lean) in enumerate(tries):
                 r = None
                 try: r = self.render(m, S, size)
                 except self.torch.OutOfMemoryError: self.settle()
+                if not r and self.kept and self.kept.d:                        # those frames take memory too: once more without them
+                    self.kept.clear(); self.clean()
+                    try: r = self.render(m, S, size)
+                    except self.torch.OutOfMemoryError: self.settle()
                 if r:
                     if self.lean: self.tight.add((size, wh, self.skip, m["memory_gb"]))
                     break
@@ -217,7 +226,12 @@ class Engine:
                 if tries[k + 1][0] != size: send("note", id=self.id, kind="stepped_down", size=list(size), next=list(tries[k + 1][0]))
             if m["cmd"] == "build": Path(m["out"]).unlink(missing_ok=True); send("built", id=self.id, kernels=self.kernels())
             else: send("preview_done", id=self.id, seconds=round(time.time() - t0, 2), optimized=self.compiled > 20, **r)
-        finally: stop.set(); self.lean = False
+        except Problem:
+            if self.kept: self.kept.clear()
+            raise
+        finally:
+            stop.set(); self.lean = False
+            if MAC and self.rt: self.rt.kept = None                            # (only for previews)
 
     def build(self, m):
         """compile everything a preview of this source, AI and output size needs, by making one of a small moving test picture"""
@@ -348,9 +362,9 @@ class Engine:
         st = json.loads(stats.read_text()); live.clear()
         if st["nan_count"] or not pictures_ok([(a + k, x, y) for k, x, y in mean], src, pts):
             out.unlink(missing_ok=True); raise Problem(BROKEN)
-        self.clean()
+        self.clean(); peak = st["peak_reserved_gb"] - (self.kept.bytes / sizing.GB if self.kept else 0)      # (what is kept is no need of the render's)
         # shown is only what was asked for: the frames before it are the model's run-up, those after it what the last steps look ahead at
-        return dict(file=str(out), first=a, lo=f0, hi=f1, size=list(size), output=list(S["output"]), peak_gb=round(st["peak_reserved_gb"], 2), resident=args.resident, skip=self.skip, nan=st["nan_count"],
+        return dict(file=str(out), first=a, lo=f0, hi=f1, size=list(size), output=list(S["output"]), peak_gb=round(peak, 2), resident=args.resident, skip=self.skip, nan=st["nan_count"],
                     retries=st["alloc_retries"], render_s=round(time.time() - t, 2), rendered=total, certain=sure,
                     ms_per_frame=round(1000 * sum(st["sec"].values()) / total, 1), gpu=torch.cuda.get_device_name(), fps=[info["fps"].numerator, info["fps"].denominator])
 
@@ -384,11 +398,17 @@ class Engine:
         self.clean(); return hook, auto
 
     def fix(self, m):
-        try: return self.versions(m)
+        if self.kept: self.kept.clear()                                        # room for the fix
+        try: return self.guarded(m)
         except self.oom(): self.settle()
         self.clean(); self.lean = True                                         # once more with all of the model waiting in normal memory
-        try: return self.versions(m)
+        try: return self.guarded(m)
         finally: self.lean = False
+
+    def guarded(self, m):
+        if not MAC: return self.versions(m)
+        self.load(); from mac_torch import out_of_memory
+        with out_of_memory(): return self.versions(m)                          # (Metal has no error of its own for that)
 
     def oom(self):
         return self.torch.OutOfMemoryError if self.rt else ()

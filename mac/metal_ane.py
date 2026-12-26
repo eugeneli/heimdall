@@ -51,11 +51,18 @@ def chip():
     return f"{run('sysctl', '-n', 'machdep.cpu.brand_string').strip()}, {cores[1] if cores else '?'} GPU cores, macOS {platform.mac_ver()[0]}, torch {torch.__version__}"
 
 
-def profile():
-    """what calibrate.py measured on this Mac, or None (also if the Neural Engine failed then: worth another try)"""
+def saved():
+    """what calibrate.py wrote last, if that was on this Mac as it is now"""
     try: p = json.loads(PROFILE.read_text())
-    except (OSError, ValueError): return None
-    return p if p.get("chip") == chip() and p.get("tokens") == TOKENS and "blocks" in p and not p.get("failed") else None
+    except (OSError, ValueError): return {}
+    return p if p.get("chip") == chip() and p.get("tokens") == TOKENS and "blocks" in p else {}
+
+
+def profile():
+    """what calibrate.py measured on this Mac, or None. If the Neural Engine failed then, it gets two more tries, after that one a day"""
+    p = saved(); k = int(p.get("failed") or 0)
+    try: return p if p and (not k or k >= 3 and time.time() - PROFILE.stat().st_mtime < 86400) else None
+    except OSError: return None
 
 
 @functools.lru_cache(None)
@@ -139,18 +146,20 @@ class Job:
         self.model, self.x, self.y, self.event, self.done, self.error = model, x, y, event, False, None
 
     def run(self):
+        import objc
         self.event.synchronize()
         n, channels = self.y.shape
         si, so, opt, fp = _surfaces(channels, TOKENS)
         px, py = [_host(t) for t in self.x], _host(self.y)
         for at in range(0, n, TOKENS):
             k = min(TOKENS, n - at)
-            for f, p in zip(si, px): f.copy(p + at * DIM * 2, k, True)
-            t = time.perf_counter()
-            r, err = self.model.predictionFromFeatures_options_error_(fp, opt, None)
-            if r is None: raise RuntimeError(f"Core ML: {err}")
-            log.append((t, time.perf_counter()))
-            so.copy(py + at * channels * 2, k, False)
+            with objc.autorelease_pool():                                     # else every call leaves a few hundred bytes behind
+                for f, p in zip(si, px): f.copy(p + at * DIM * 2, k, True)
+                t = time.perf_counter()
+                r, err = self.model.predictionFromFeatures_options_error_(fp, opt, None)
+                if r is None: raise RuntimeError(f"Core ML: {err}")
+                log.append((t, time.perf_counter())); r = None
+                so.copy(py + at * channels * 2, k, False)
 
     def result(self):
         return self.y
@@ -181,6 +190,7 @@ class Workers:
             try: job.run()
             except Exception as e: job.error = e
             with self.cv: job.done = True; self.cv.notify_all()
+            job = None                                                       # (its tensors would stay until the next one)
 
     def put(self, job):
         (self.marks if isinstance(job, GpuMark) else self.ane).put(job)

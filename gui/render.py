@@ -75,7 +75,7 @@ class Render(QObject):
         same = os.path.splitdrive(self.dir)[0].lower() == os.path.splitdrive(out.resolve())[0].lower()      # the parts, then the finished video next to them
         if MAC: same = PM.volume(self.dir) == PM.volume(out.parent)
         for d, n in [(self.dir, need * (2 if same else 1))] + ([] if same else [(out.parent, need)]):
-            try: free = shutil.disk_usage(d).free / 2 ** 30
+            try: free = PM.free_gb(d) if MAC else shutil.disk_usage(d).free / 2 ** 30
             except OSError: a.notice("engine", "The video can't be saved there. Choose another folder."); return
             if free < n:
                 a.notice("engine", f"Not enough space on {PM.volume(d) if MAC else os.path.splitdrive(str(Path(d).resolve()))[0]} (needs up to {n:.0f} GB, {free:.0f} GB free).")
@@ -184,7 +184,9 @@ class Render(QObject):
     def closed(self):
         self.poll.stop(); self._live_off()
         if self.ring: self.ring.close(); self.ring = None
-        if self.p: self.p.close(now=True); self.p = None
+        if self.p:
+            self.p.close(now=True); self.p = None
+            if MAC: self._forget(True)
         self.older = []; self.state, self.parts, self.files = "", [], set(); self.changed.emit()
 
     def _finished(self, fresh):
@@ -281,10 +283,13 @@ class Render(QObject):
     def _live_off(self):
         self.tick.stop(); self.held = None; self.frame = -1
         if self.ring: self.ring.want(False)
-        if MAC and self.ring:                                                  # (the memory stays until somebody says it can go)
-            self.ring.close(); self.ring = None
-            if not alive(self.dir): PM.forget_memory("Local\\upscaler_live_" + lock_name(self.dir)[-16:])
+        if MAC: self._forget()
         self.app.player.follow_stop()
+
+    def _forget(self, ended=False):
+        """Mac: the pictures' memory stays until somebody says it can go"""
+        if self.ring: self.ring.close(); self.ring = None
+        if self.dir and (ended or not alive(self.dir)): PM.forget_memory("Local\\upscaler_live_" + lock_name(self.dir)[-16:])
 
     def _tick(self):
         if not self.showing() or not self._visible():
@@ -337,7 +342,7 @@ class Render(QObject):
         elif stage == "upscaling":
             opt = st.get("opt")
             text = f"Optimizing for your hardware... {opt[0] / opt[1]:.0%}" if opt else "" if fps or self.spec().get("tested") else "Testing this size..."
-            if fps: left = S.time_text((total - done) / fps, st.get("fresh", 0) < 500) + " left"
+            if fps: left = S.time_text(max(0, total - done - st.get("waiting", 0)) / fps, st.get("fresh", 0) < 500) + " left"
             elif not text:
                 left = S.time_text((total - done) * a.speed(self.spec()["size"], self.spec()["settings"].get("skip") == "on")[0] / 1000,
                                    False) + " left (est.)"

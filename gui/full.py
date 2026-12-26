@@ -36,7 +36,7 @@ class Full:
     def __init__(self, d):
         self.d, self.spec, self.E = d, read_json(d / "render.json"), EN.Engine(); self.status = {}; self.lock = threading.RLock(); self.wrote = 0.0
         self.stop_seen, self.looked, self.bad, self.sender = False, 0.0, None, None
-        self.fresh, self.clock, self.marks, self.tested = 0, collections.deque(maxlen=1500), {}, False
+        self.fresh, self.clock, self.marks, self.tested = 0, collections.deque(maxlen=1500), {}, False; self.made, self.flow = 0, collections.deque(maxlen=1500)
         self.put(state="running", stage="starting", done=0, total=0, fps=0.0, text="", now=True)
         EN.send = self.heard                       # the engine's messages are for a window; here they go into the status
 
@@ -196,7 +196,7 @@ class Full:
         a.worker = str(run / "jobs.json"); a.face_dir = None if a.no_face_blend else run
         cuts = self.scan["cuts"]; self.clock.clear(); self.put(stage="upscaling" if A1 == x else "catching_up", prep=.85, now=True)
 
-        if MAC: self.began = getattr(self, "began", None) or time.time()
+        if MAC: self.began = getattr(self, "began", None) or time.time(); self.flow.clear()
 
         def median(rt, store, lo, hi):
             """steadiness threshold of a shot: from its first frames, also when we start later"""
@@ -303,6 +303,7 @@ class Full:
 
     # ---- every finished frame
     def frame(self, i, plane, w, h, kept, done):
+        if MAC: self.made += 1; self.flow.append((time.time(), self.made + self.E.rt.waiting))
         if not kept: return
         t = time.time(); self.fresh += 1; self.clock.append(t)
         if self.sender is None and self.spec.get("live"): self.sender = live.Sender(self.E.torch, self.spec["live"])
@@ -310,7 +311,8 @@ class Full:
         if self.fresh < 240 and self.fresh % 16 == 1: p = plane[:h].to(self.E.torch.int32).float(); self.marks[i] = (p.mean(), p.std())
         if self.fresh == 240: threading.Thread(target=self.look, args=(dict(self.marks),), daemon=True).start()
         k = self.clock; fps = (len(k) - 1) / (k[-1] - k[0]) if len(k) > 60 and k[-1] > k[0] else 0.0
-        self.put(stage="upscaling", done=done, frame=i, fps=round(fps, 2), fresh=self.fresh, opt=None if fps else self.status.get("opt"))
+        if MAC and fps: a, b = self.flow[0], self.flow[-1]; fps = max(.01, (b[1] - a[1]) / (b[0] - a[0]))      # two pieces at a time: the second one's frames come out all at once
+        self.put(stage="upscaling", done=done, frame=i, fps=round(fps, 2), fresh=self.fresh, opt=None if fps else self.status.get("opt"), **(dict(waiting=self.E.rt.waiting) if MAC else {}))
         if self.fresh == 500: self.measured()
 
     def look(self, marks):
@@ -324,7 +326,7 @@ class Full:
         t = self.E.torch; k = self.clock
         if len(k) < 300: return
         s, e = k[len(k) // 4], k[-1]; ms = 1000 * (e - s) / (len(k) - 1 - len(k) // 4)
-        if MAC: ms = 1000 * (e - self.began) / self.fresh                       # (two pieces at a time: the second one's frames come all at once)
+        if MAC: ms = 1000 * (e - self.began) / (self.made + self.E.rt.waiting)      # with those made again after a pause, and those that wait for their turn
         self.put(measured=dict(run=self.spec["id"], gpu=t.cuda.get_device_name(), size=self.spec["size"], src=self.spec["source"], peak_gb=round(max(t.cuda.max_memory_reserved() / 2 ** 30, self.status.get("stats", {}).get("peak_gb", 0)), 2),
                                ms_per_frame=round(ms, 1), frames=self.fresh, resident=self.a.resident, skip=self.a.skip_frames), now=True)
 

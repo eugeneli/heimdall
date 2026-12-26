@@ -7,7 +7,7 @@ the same attention as the reference's rolling window, and nothing is rotated aga
 compile_shader passes Python ints as int64: small int tables go through ints()."""
 import functools
 
-import torch
+import torch, torch.nn.functional as F
 
 LOG2E = 1.4426950408889634
 
@@ -366,11 +366,26 @@ def tile_shape(H, W, wh, ww, clamped):
     return best if cost(*best) < .97 * cost(2, 4) else (2, 4)            # near a tie the compact tile is the faster one
 
 
+def plain_attention(q, k, v, slots, H, W, window, clamped):
+    """window_attention by PyTorch: slow, for very narrow pictures and to check the kernel (calibrate.py)"""
+    frames, heads, span, D = q.shape; s = list(slots)
+    k, v = (x[s].float().repeat_interleave(heads // x.shape[1], 1).transpose(0, 1).reshape(heads, -1, D) for x in (k, v))
+    wh, ww = (min(H, window[0]), min(W, window[1])) if clamped else window
+
+    def see(n, w):
+        a, p = torch.arange(n, device=q.device) - w // 2, torch.arange(n, device=q.device); a = a.clamp(0, n - w) if clamped else a
+        return (p[None] >= a[:, None]) & (p[None] < a[:, None] + w)
+    m = (see(H, wh)[:, None, :, None] & see(W, ww)[None, :, None, :]).reshape(span, span).repeat(1, len(s))
+    out = torch.stack([F.scaled_dot_product_attention(x.float(), k, v, attn_mask=m) for x in q])
+    return out.permute(0, 2, 1, 3).reshape(frames * span, -1).to(q.dtype).contiguous()
+
+
 def window_attention(q, k, v, slots, H, W, window, clamped):
     """q [frames, heads, H*W, D] half over the planes `slots` of k, v [slot, kv_heads, H*W, D] half. clamped: the window
     is pushed inside the frame (transformer); otherwise it is cut off at the border (decoder). Returns [frames * H*W, heads * D]."""
     frames, heads, span, D = q.shape
-    assert span == H * W and W >= 8 and D in (64, 128) and q.is_contiguous() and k.is_contiguous() and v.is_contiguous()
+    if W < 8: return plain_attention(q, k, v, slots, H, W, window, clamped)
+    assert span == H * W and D in (64, 128) and q.is_contiguous() and k.is_contiguous() and v.is_contiguous()
     wh, ww = (min(H, window[0]), min(W, window[1])) if clamped else window
     qb, kb, lazy = TILES[D]
     if frames % qb: qb = 1

@@ -62,7 +62,7 @@ def main():
                 CFBundleDocumentTypes=[dict(CFBundleTypeName="Video", CFBundleTypeRole="Viewer", LSHandlerRank="Alternate", LSItemContentTypes=MOVIES)])
     (C / "Info.plist").write_bytes(plistlib.dumps(info))
     run("codesign", "--force", "--sign", "-", A)                                       # "ad hoc": without any signature an Apple chip doesn't run it at all
-    z = out / f"Heimdall-{ver}-mac.zip"; z.unlink(missing_ok=True); run("ditto", "-c", "-k", "--keepParent", A, z)
+    z = out / f"Heimdall-{ver}-mac.zip"; z.unlink(missing_ok=True); run("ditto", "-c", "-k", "--norsrc", "--noextattr", "--keepParent", A, z)      # (without "._" files: they break the signature with other unzip tools)
     print(f"{z}  {z.stat().st_size / 2 ** 20:.1f} MB")
 
 

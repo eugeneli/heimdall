@@ -1,5 +1,5 @@
 """The window's side of everything: the open video, its project file, settings, previews and the engine process. No torch."""
-import ctypes, hashlib, json, os, re, shutil, subprocess, sys, threading, time
+import ctypes, hashlib, json, os, re, shutil, subprocess, sys, threading, time, unicodedata
 from ctypes import wintypes
 from fractions import Fraction
 from pathlib import Path
@@ -273,6 +273,7 @@ class App(QObject):
         if u.isLocalFile(): self.open(u.toLocalFile())
 
     def project_dir(self, path):
+        if MAC: path = unicodedata.normalize("NFC", str(path))              # "é" comes as one or as two characters, depending on who hands it over
         st = os.stat(path); return DATA / "projects" / hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:12]
 
     def where(self, path):
