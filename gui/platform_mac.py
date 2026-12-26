@@ -111,14 +111,21 @@ def show_file(path): subprocess.Popen(["/usr/bin/open", "-R", str(path)])
 
 @functools.lru_cache(None)
 def _no_replacing():
-    from Foundation import NSObject
+    from AppKit import NSAlert
+    from Foundation import NSError, NSLocalizedDescriptionKey, NSObject
+    taken = "That file exists already. Choose another name."
 
     class HeimdallSavePanel(NSObject):
-        """asked when Save is clicked, before the panel offers to replace a file"""
+        """we never replace a file, so the panel must not offer it"""
+        def panel_userEnteredFilename_confirmed_(self, panel, name, ok):
+            """asked first when Save is clicked, before the panel's own question. None: the panel stays open"""
+            if not os.path.exists(os.path.join(panel.directoryURL().path(), name if name.lower().endswith(".mp4") else name + ".mp4")): return name
+            m = NSAlert.alloc().init(); m.setMessageText_(taken); m.beginSheetModalForWindow_completionHandler_(panel, None)
+
         def panel_validateURL_error_(self, panel, url, error):
+            """asked last"""
             if not os.path.exists(url.path()): return True, None
-            from Foundation import NSError, NSLocalizedDescriptionKey
-            return False, NSError.errorWithDomain_code_userInfo_("Heimdall", 1, {NSLocalizedDescriptionKey: "That file exists already. Choose another name."})
+            return False, NSError.errorWithDomain_code_userInfo_("Heimdall", 1, {NSLocalizedDescriptionKey: taken})
     return HeimdallSavePanel.alloc().init()
 
 
