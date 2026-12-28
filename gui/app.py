@@ -157,7 +157,7 @@ def kernel_state():
 AUTO = dict(small_faces="span", detail="light", grain="auto", steady="auto", skip="off", format="x264", crf=14, tilted="on",
             face_limit=[52, 60], match=0.85, deblock=True)
 HELP = {
-    "ai_size": ("Model size", "The size the model works at. A larger size gives more detail but renders more slowly. The suggested size is the largest that fits the memory limit."),
+    "ai_size": ("Model size", "The size the model works at. A larger size gives more detail but renders more slowly."),
     "output": ("Output size", "The size of the finished video."),
     "small_faces": ("Small faces", "How faces too small for the model are handled. SPAN sharpens them gently without inventing features. Bicubic only "
                                    "enlarges them."),
@@ -480,11 +480,11 @@ class App(QObject):
                     def again(p=self.path):
                         if self.path != p or self.src != p: return
                         fps = 2 * float(Fraction(self.kind["grid"]["fps"]) if self.kind.get("fill") else self.info["fps"])
-                        self._again(f"Interlaced video: deinterlaced to {fps:.4g} fps. Change it in Settings.")
+                        self._again(f"Interlaced video: deinterlaced to {fps:.4g} fps. Change it under Deinterlacing.")
                     QTimer.singleShot(0, again)
-            if own == "off" and x > .5: self.notice("interlaced", "Interlaced video: moving edges will look like combs. Turn on Deinterlacing in Settings.")
+            if own == "off" and x > .5: self.notice("interlaced", "Interlaced video: moving edges will look like combs. Turn on Deinterlacing.")
             elif .2 < x <= .5 and not own:
-                self.notice("interlaced", "Parts look interlaced. If moving edges look like combs, turn on Deinterlacing in Settings.")
+                self.notice("interlaced", "Parts look interlaced. If moving edges look like combs, turn on Deinterlacing in the settings.")
         elif e == "jump":
             self.clock_jump = self.scan_failed = True; self.settingsChanged.emit()
             self.notice("scan", f"The times in this video jump at {time_label(m['at'])}, probably where two recordings were joined. It can't be upscaled like this. Open the original recordings instead.")
@@ -663,25 +663,22 @@ class App(QObject):
     def options(self, key):
         """[(value, text, can be picked)]"""
         if key == "ai_size":
-            out = []
-            for o in self.sizes():
-                t = f"{o['w']}x{o['h']}"
-                if o["suggested"]: t += " (suggested)"
-                elif not o["fits"]:
-                    t += " (over your limit)" if o["peak_gb"] <= S.limit_range(self.gpu["total"])[1] else f" (needs {o['needs']} GB)" if o["needs"] else " (too large)"
-                elif o["low_scale"]: t += " (may look rough)"
-                out.append(([o["w"], o["h"]], t, o["fits"]))
-            return out
-        if key == "output": return [(x, f"{x[0]}x{x[1]}", True) for x in self.outputs()]
+            return [([o["w"], o["h"]], f"{o['w']}x{o['h']}" + " (suggested)" * o["suggested"], o["fits"]) for o in sorted(self.sizes(), key=lambda o: o["w"])]
+        if key == "output": L = self.outputs(); return [(x, f"{x[0]}x{x[1]}" + " (suggested)" * (x == L[0]), True) for x in sorted(L)]
         if key == "deinterlace":
             f = float(self.info["fps"]) / (2 if self.mode == "double" else 1)
             return [("double", f"Full motion, {2 * f:.4g} fps", True), ("same", f"Normal, {f:.4g} fps", True), ("off", "Off", True)]
         if key == "crf": L, d = CRF[self.value("format")]; return [(c, f"{c} (suggested)" if c == d else str(c), True) for c in L]
         return [(v, t, True) for v, t in CHOICES[key]]
 
+    def _size_notes(self):
+        """what holds for several sizes of the list, said once above it"""
+        L = self.sizes(); low = [o for o in L if o["fits"] and o["low_scale"]]; m = max(low, key=lambda o: o["w"], default=None)
+        return (f" {m['w']}x{m['h']}{' and smaller' * (len(low) > 1)} may look rough." if low else "") + (" The grey ones don't fit the memory limit." if any(not o["fits"] for o in L) else "")
+
     @Slot(str, result="QVariantMap")
     def setting(self, key):
-        label, text = HELP[key]
+        label, text = HELP[key]; text += self._size_notes() if key == "ai_size" else ""
         if not self.info: return dict(label=label, help=text, text="", changed=False, options=[], index=0)
         v, L = self.value(key), self.options(key); i = next((i for i, o in enumerate(L) if o[0] == v and o[2]), 0)
         return dict(label=label, help=text, text=L[i][1] if L and L[i][2] else "Doesn't fit", changed=key in self.project["settings"] or (key == "deinterlace" and self._own_fields()),

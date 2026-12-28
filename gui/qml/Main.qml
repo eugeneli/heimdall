@@ -281,6 +281,7 @@ Window {
                 Btn { visible: root.going; icon: "live"; on: root.rd.liveOn; hint: root.rd.liveOn ? "Live preview: on" : "Live preview: off"; anchors.verticalCenter: parent.verticalCenter; onClicked: Render.setLive(!root.rd.liveOn) }
                 Btn { visible: root.rd.state === "running"; icon: App.marked ? "check" : "flag"; hint: App.marked ? "Marked to check later" : "Mark for fixing (M)"; anchors.verticalCenter: parent.verticalCenter; onClicked: App.markSpot() }
                 Btn { visible: root.going; text: "Pause"; primary: true; active: root.rd.state !== "pausing"; hint: "Frees the GPU. You can go on later, even after a restart."; anchors.verticalCenter: parent.verticalCenter; onClicked: Render.pause() }
+                LimitValue { visible: root.rd.state === "paused" && !strip.sure && ok; anchors.verticalCenter: parent.verticalCenter }      // (a render that ran out of memory asks for it)
                 Btn { visible: root.rd.state === "paused" && !strip.sure; text: "Cancel render"; active: !root.job.busy; anchors.verticalCenter: parent.verticalCenter; onClicked: strip.sure = true }
                 Label { visible: root.rd.state === "paused" && strip.sure; text: "Delete finished part?"; font.pixelSize: 15; anchors.verticalCenter: parent.verticalCenter }
                 Btn { visible: root.rd.state === "paused" && strip.sure; text: "Delete"; anchors.verticalCenter: parent.verticalCenter; onClicked: Render.discard() }
@@ -303,10 +304,7 @@ Window {
                 Flow {
                     visible: root.more; width: sets.width + 12; spacing: 8
                     Repeater { model: App.advancedKeys; SettingValue { key: modelData } }
-                    Value {
-                        id: lim; visible: !!App.limitInfo.ok; label: "Memory limit"; text: App.limitInfo.ok ? App.limitInfo.text.split(" (")[0] : ""; changed: !!App.limitInfo.changed
-                        onClicked: root.openMenu(lim, null, 0, null, "The most " + (Qt.platform.os === "osx" ? "" : "GPU ") + "memory the model may use. Above the suggested limit, rendering can slow down or fail.")
-                    }
+                    LimitValue {}
                     Label { text: "Uses " + App.memoryText + (Qt.platform.os === "osx" ? "" : " GPU memory") + "\n" + App.diskText + " on disk"; color: Theme.dim; font.pixelSize: 13; lineHeight: 1.1; height: 50; leftPadding: 12; rightPadding: 8; verticalAlignment: Text.AlignVCenter }
                     Btn { visible: App.engineLoaded; text: "Unload model"; quiet: true; height: 50; ink: Theme.dim; active: !root.job.busy; hint: "Frees the memory. It also happens by itself after 5 minutes."; onClicked: App.unload() }
                 }

@@ -53,7 +53,7 @@ Item {
                         Label { id: t; anchors.centerIn: parent; text: k.f.names[index] || ""; font.weight: Font.DemiBold; color: s.on ? Theme.accentInk : Theme.text; elide: Text.ElideRight; width: Math.min(implicitWidth, parent.width - 12) }
                     }
                     Accessible.role: Accessible.Button; Accessible.name: k.f.names[index] || ""; Accessible.onPressAction: Fixer.choose(index)
-                    MouseArea { id: m; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Fixer.choose(index); onDoubleClicked: { Fixer.choose(index); Fixer.use() } }
+                    MouseArea { id: m; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onContainsMouseChanged: { if (containsMouse && k.f.tips[index]) root.showTip(s, k.f.tips[index], 500); else root.hideTip(s) } onClicked: Fixer.choose(index); onDoubleClicked: { Fixer.choose(index); Fixer.use() } }
                 }
             }
         }

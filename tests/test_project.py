@@ -79,6 +79,12 @@ a.player.goto(20); a.setPart(-1); a.player.goto(40); a.setPart(1); wait(lambda: 
 got = [drag(-1, 10), drag(1, 30), drag(1, 3), drag(1, 50), drag(-1, 55)]; ok(got == [(10, 41), (10, 31), (10, 11), (10, 51), (50, 51)], got)
 a.setPart(0); a.player.goto(0)
 
+# the sizes go from small to large; what is in force stays the suggested one, and a picked one is the one that was clicked
+for key in ("ai_size", "output"):
+    L = a.options(key); ok([x[0] for x in L] == sorted(x[0] for x in L) and sum("suggested" in x[1] for x in L) == 1, L)
+    s_ = a.setting(key); ok(a.value(key) == L[s_["index"]][0] and "suggested" in s_["text"] and not s_["changed"], s_)
+    i = next(i for i, x in enumerate(L) if x[2] and "suggested" not in x[1]); a.choose(key, i); ok(a.value(key) == L[i][0] and a.setting(key)["changed"], (key, L[i])); a.resetSettings()
+
 # a setting picked with the mouse: the closed pop-up no longer listens to the keyboard
 v = next(o for o in items(w.contentItem()) if o.property("key") == "detail"); mid = lambda o: o.mapToScene(QPointF(o.width() / 2, o.height() / 2)).toPoint()
 click = lambda o: (QTest.mouseClick(w, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, mid(o)), wait(lambda: False, .15))

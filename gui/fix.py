@@ -10,7 +10,9 @@ from live import read_json
 from player import Side
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMES = dict(original="Original", current="Current", upright="Upright", span="SPAN", bicubic="Bicubic", preview="Preview")
+NAMES = dict(original="Original", current="Current", upright="Tilted face fix", span="SPAN", bicubic="Bicubic", preview="Preview")
+TIPS = dict(upright="The same model as Current, but it sees the tilted face upright.")
+fixed = lambda v: "Fixed: " + NAMES[v].removesuffix(" fix")
 LENGTHS = [(1, "1 s"), (5, "5 s"), (15, "15 s"), (60, "Shot")]          # a whole shot: at most a minute
 LEAST = 12                                          # frames
 
@@ -375,7 +377,7 @@ class Fixer(QObject):
         a = self.app; k = a.project["count"] = a.project.get("count", 0) + 1; name = f"preview_{k:04d}.mp4"; f = a.info["fps"]
         self._same(self.folder(x["id"]) / f"full_{x['version']}.mp4", a.dir / name); x.update(made=int(time.time()), inside=False); self.fixes.append(x)
         a.project["previews"].append(dict(file=name, first=x["lo"], lo=x["lo"], hi=x["hi"], fps=[f.numerator, f.denominator],
-                                          size=x["asked"]["size"], asked=x["asked"], label="Fixed: " + NAMES[x["version"]], fix=x["id"],
+                                          size=x["asked"]["size"], asked=x["asked"], label=fixed(x["version"]), fix=x["id"],
                                           made=x["made"], pick=a.next_pick()))
 
     @staticmethod
@@ -501,7 +503,7 @@ class Fixer(QObject):
         x = self._at(self.app.player.target) if self.app.info else None
         p = self.app._shown(self.app.player.target) if x else None                  # a preview on top of it hides the fix
         if x is None or self.off(x) or p and self.app.own(p) and not p.get("fix"): return dict(ok=False, text="", undo=False)
-        return dict(ok=True, text=("" if x["version"] == "preview" else "Fixed: ") + NAMES[x["version"]] + (" (to undo)" if x["undo"] else ""), undo=x["undo"])
+        return dict(ok=True, text=(NAMES["preview"] if x["version"] == "preview" else fixed(x["version"])) + (" (to undo)" if x["undo"] else ""), undo=x["undo"])
 
     here = Property("QVariantMap", _info_here, notify=hereChanged)
     marks = Property("QVariantList", lambda s: [dict(lo=x["lo"], hi=x["hi"]) for x in s.fixes if not x["undo"] and x["version"] != "preview"] if s.app.info else [], notify=listChanged)
@@ -736,12 +738,12 @@ class Fixer(QObject):
         use = note = ""
         if V:
             v = V[self.picked]
-            if v != "current": use = "Use " + NAMES[v]
+            if v != "current": use = "Use " + (NAMES[v].lower() if v == "upright" else NAMES[v])
             else: use = "Undo fix" if self.made.get("again") in self.fixes else "Keep current"
-            note = ("" if self.whole_ else "Zoomed in on the box.") + (" Current is already upright." if self.made.get("already") and "upright" not in V else "")
+            note = "Current already has the tilted face fix." if self.made.get("already") and "upright" not in V else ""
         return dict(state=self.state, text=self._text(), lo=self.lo, hi=self.hi, when=f"{t(self.lo)} to {t(self.hi)}" if self.state else "",
                     ready=d and not self.waiting and (self.whole_ or bool(self.path)), length=LENGTHS[self.len_][1], lengthIndex=self.len_,
-                    names=[NAMES[v] for v in V], picked=self.picked, aspect=float(self.made.get("aspect", 1.33)),
+                    names=[NAMES[v] for v in V], tips=[TIPS.get(v, "") for v in V], picked=self.picked, aspect=float(self.made.get("aspect", 1.33)),
                     original=bool(self.made.get("original", True)), use=use, note=note)
 
     info = Property("QVariantMap", _info, notify=changed)

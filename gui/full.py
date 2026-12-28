@@ -369,7 +369,7 @@ class Full:
                     E.clean(); self.checkpoint(); fails = 1 if self.covered(s) - x > 200 else fails + 1
                     if err == "disk": raise Problem("The disk is full. Make some room, then resume.")
                     if err == "memory" and a.resident >= 0: a.resident = -1; fails = 0; continue      # once more with all of the model waiting in normal memory
-                    if fails >= 2: raise Problem(NO_ROOM + " Close other programs or raise the limit in Settings. Then resume." if err == "memory"
+                    if fails >= 2: raise Problem(NO_ROOM + " Close other programs or raise the memory limit. Then resume." if err == "memory"
                                                  else f"The render stopped because of an error. Details are in {self.d / 'render.log'}.")
             self.job.ok_file(s).write_text("{}")
         quiet.set()
