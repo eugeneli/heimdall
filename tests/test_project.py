@@ -213,6 +213,8 @@ P["render"] = dict(id="10", file=a.src, out=str(T / "o10.mp4"), size=S1["size"],
 low, top = new(21, 40, S2), new(22, 50, S2); F.begin_render(S1, 0, 120); r.state = "paused"
 r.parts = [dict(file=str(one), lo=0, hi=120, first=0, fps=[30, 1], label="", asked=S1)]; a.player.goto(55); a._pick(str(one))
 ok(low.get("hidden") and top.get("hidden") and a._shown(55) is r.parts[0], "nothing older comes up")
+r.parts = [dict(r.parts[0], hi=60), dict(r.parts[0], file=str(one) + "2", lo=60)]; ok(a._shown(55) is r.parts[0] and a._shown(65) is r.parts[1], "the same over two parts in a row")
+r.parts[1]["lo"] = 61; ok(a._shown(55) is top, "but not over a gap")
 r.state, r.parts = "", []; P.update(fixes=[], previews=[]); P.pop("render")
 # a fix made on a preview with other settings brings that picture along; what is on top goes in last
 def fixed(k, lo, asked, **kw):

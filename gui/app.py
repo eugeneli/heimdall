@@ -868,7 +868,11 @@ class App(QObject):
     def live(self, p):
         """not passed over for the rendered video, while that is there"""
         if p.get("fix") and any(x["id"] == p["fix"] and x["undo"] for x in self.fixer.fixes): return False
-        return not p.get("hidden") or not any(q["lo"] <= p["lo"] and p["hi"] <= q["hi"] for q in self.render.older + self.render.parts)
+        if not p.get("hidden"): return True
+        end = p["lo"]                                                          # (a render that was paused has several parts in a row)
+        for q in sorted(self.render.older + self.render.parts, key=lambda q: q["lo"]):
+            if q["lo"] <= end: end = max(end, q["hi"])
+        return end < p["hi"]
 
     def next_pick(self): n = self.project["picks"] = self.project.get("picks", 0) + 1; return n
 
