@@ -8,6 +8,8 @@ W16 = 16                                          # frames of the static lock's 
 
 _SRC = _COMMON + r"""
 typedef device const packed_uchar3* U3;
+// adds to a 64-bit counter: Metal's atomics have 32 bits, and a long still shot has more pixels
+inline void count(device atomic_uint* n, uint c) { if (atomic_fetch_add_explicit(n, c, memory_order_relaxed) > ~c) atomic_fetch_add_explicit(n + 1, 1, memory_order_relaxed); }
 // ---- source upscale: rows of two banded resampling matrices, TX / TY taps. X [h, w, 3] -> T [h, W] -> Y [3, H, W]
 #ifdef TX
 kernel void band_h(U3 X [[buffer(0)]], device packed_float3* T [[buffer(1)]], device const int* at [[buffer(2)]], device const float* k [[buffer(3)]], device const int* s [[buffer(4)]], P3) {
@@ -84,7 +86,7 @@ kernel void slide(device packed_short3* S [[buffer(0)]], U3 A [[buffer(1)]], U3 
 kernel void steady(U3 X [[buffer(0)]], device const packed_short3* S [[buffer(1)]], device const float2* K [[buffer(2)]], device packed_uchar3* O [[buffer(3)]], device atomic_uint* cover [[buffer(4)]],
                    device const int* s [[buffer(5)]], constant float& gain [[buffer(6)]], P3) {
     int2 z = int2(s[0], s[1]), Z = int2(s[2], s[3]), o = int2(p.xy); int i = o.y * Z.x + o.x; float2 k = float2(z) / float2(Z);
-    float a = clamp(at<float2>(K, up(o, k, z)).x, 0.0f, 1.0f); uint c = simd_sum(uint(a > 0)); if (simd_is_first() && c) atomic_fetch_add_explicit(cover, c, memory_order_relaxed);
+    float a = clamp(at<float2>(K, up(o, k, z)).x, 0.0f, 1.0f); uint c = simd_sum(uint(a > 0)); if (simd_is_first() && c) count(cover, c);
     if (a <= 0) { O[i] = X[i]; return; }
     int3 v = 0; for (int d = -2; d < 3; d++) { int r = clamp(o.y + d, 0, Z.y - 1) * Z.x; for (int e = -2; e < 3; e++) { int q = r + clamp(o.x + e, 0, Z.x - 1); v += (int3(short3(S[q])) - 16 * int3(uchar3(X[q]))) * ((abs(d) < 2 ? 2 : 1) * (abs(e) < 2 ? 2 : 1)); } }
     float2 f = (float2(o) + 0.5f) * k - 0.5f, b = floor(f); f -= b; float4 cx = cubic(f.x), cy = cubic(f.y); float g = 0;
@@ -109,7 +111,7 @@ inline void planes(thread float3* g, device ushort* P, int2 q, int2 Z) {
     c = rint(c * 0.25f * 896.0f + 512.0f); device ushort* C = P + Z.x * Z.y + q.y * (Z.x / 2) + q.x; C[0] = ushort(c.x); C[Z.x / 2 * (Z.y / 2)] = ushort(c.y);
 }
 #define FRAME(i) float3(uchar3(X[i])) / 255.0f
-#define HITS { hit = simd_sum(hit); if (simd_is_first() && hit) atomic_fetch_add_explicit(clip, hit, memory_order_relaxed); }
+#define HITS { hit = simd_sum(hit); if (simd_is_first() && hit) count(clip, hit); }
 kernel void finish(U3 X [[buffer(0)]], device const uchar4* A [[buffer(1)]], device const uchar4* B [[buffer(2)]], device const uchar* S [[buffer(3)]], device const float* N [[buffer(4)]], device ushort* P [[buffer(5)]],
                    device atomic_uint* clip [[buffer(6)]], device const int* s [[buffer(7)]], device const float* f [[buffer(8)]], P3) {
     int2 z = int2(s[0], s[1]), Z = int2(s[2], s[3]); Look l = {f[0], f[1], f[2]}; float3 g[4]; uint hit = 0;
@@ -177,7 +179,7 @@ class StaticLock:
 
     def __init__(self, put, lr, n, thr, gain):
         self.put, self.lr, self.N, self.gain, self.got, self.t, self.buf = put, lr, n, gain, 0, 0, {}
-        self.thr = torch.tensor(thr, device="mps"); self.far = thr[1] * 1.5; self.cover = torch.zeros((), dtype=torch.int32, device="mps"); self.Y = None
+        self.thr = torch.tensor(thr, device="mps"); self.far = thr[1] * 1.5; self.cover = torch.zeros((), dtype=torch.int64, device="mps"); self.Y = None
         if "box" not in _taps: _taps["box"] = (torch.tensor([.5, 1, 1, 1, .5]) / 4).to("mps")
 
     def __call__(self, frames):                   # [T, H, W, 3] uint8, in order
@@ -224,7 +226,7 @@ class Finish:
     """halo clamp, chroma anchor, grain and 10-bit planes; `before` and `after` are the two halves around the moving lock"""
 
     def __init__(self, size, halo, anchor, sigma):
-        self.size, self.f, self.clip = size, torch.tensor([anchor, halo, 4 * sigma], device="mps"), torch.zeros((), dtype=torch.int32, device="mps")
+        self.size, self.f, self.clip = size, torch.tensor([anchor, halo, 4 * sigma], device="mps"), torch.zeros((), dtype=torch.int64, device="mps")
 
     def _in(self, x, lr):
         """x: [H, W, 3] uint8"""

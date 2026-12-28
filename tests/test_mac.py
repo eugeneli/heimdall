@@ -139,6 +139,11 @@ ok(seen == ["shot_0_240_70"] * 2 + ["shot_0_240_52"], seen)
 MP._taps.clear(); MP.StaticLock(None, None, 20, (.1, .2), 1.); x = torch.rand(3, 64, 64, device="mps").half(); s = (torch.rand(3, 64, 64, device="mps") * 255).byte(); y = MP.tone(x, s, 1., 5.); MP._taps.clear()
 z = MP.tone(x, s, 1., 5.); ok(not torch.equal(y, x) and torch.equal(y, z), "tone after the static lock")
 
+# ---- the counters of pixels go past 32 bits, as in a long still shot
+x = torch.full((20, 32, 32, 3), 90, dtype=torch.uint8, device="mps"); got = []; L = MP.StaticLock(got.append, NS(gpu=lambda a, b: x[a:b]), 20, (1., 2.), 1.); L.cover.fill_(2 ** 32 - 5); L(x)
+ok(len(got) == 20 and round(L.close() * 32 * 32) == 2 ** 32 - 5 + 20 * 32 * 32, "pixels held still"); E_ = MP.Finish((32, 32), .1, .3, 0.); E_.clip.fill_(2 ** 32 - 5); P = torch.empty((48, 32), dtype=torch.uint16, device="mps")
+E_(torch.full_like(x[0], 255), x[0], x[0].permute(2, 0, 1).contiguous(), torch.zeros((32, 32), device="mps"), P); ok(int(E_.clip) == 2 ** 32 - 5 + 3 * 32 * 32, "clamped values")
+
 # ---- pictures narrower than 8 tokens: each token sees its window, in every frame
 q, k, v = (torch.randn(a_, b_, 15, 64) for a_, b_ in ((1, 2), (3, 1), (3, 1))); out = K.window_attention(q, k, v, (2, 0), 3, 5, (3, 3), True)
 s = [f_ * 15 + r_ * 5 + c for f_ in (0, 1) for r_ in range(3) for c in (0, 1, 2)]; k2, v2 = (x[[2, 0], 0].reshape(-1, 64)[s] for x in (k, v))      # what the token at the left edge sees
@@ -156,6 +161,27 @@ def ready():
 blocks(2); (T / "m0").mkdir(); (T / "m0" / "x").write_bytes(b"1"); ok(not ready() and not (T / "m0").exists(), "Core ML can't load it: deleted, measured again")
 N.model = lambda i: i; N.model.cache_clear = lambda: None; ok(ready(), "all there"); hidden, sys.modules["CoreML"] = sys.modules.get("CoreML"), None
 blocks(0); ok(ready() and N.available() == [], "GPU only, without Core ML's package: nothing to do again"); blocks(2); ok(not ready(), "gone since: measured again"); sys.modules["CoreML"] = hidden; N.path, N.model = real
+
+# ---- measuring the Mac: what the GPU-only engine filled is free when Core ML gets its turn, and the threads are the ones there are
+import calibrate as Q_, weakref; N.PROFILE = T / "measured.json"; N.workers(); made, held = [], []
+
+
+class Small:
+    streams, span = [], 1
+    def __init__(s, *q, **k): s._stream(0)
+    def _stream(s, i): s.streams = s.streams or [torch.nn.Module()]; held.append(weakref.ref(s.streams[0])); return s.streams[0]
+    def step(s, x): held.append(weakref.ref(x)); return x
+    def decode(s, *q): pass
+    def release(s, keep): s.streams = []; held.append([r for r in held if r() is not None])
+
+
+class Port_:
+    def submit(s, w, *q): made.append(w); raise RuntimeError("enough")
+old = Q_.C, Q_.tiles, Q_.check, Q_.gpu_tail, N.Port, N.DIR, sys.modules.get("ane_build"); Q_.C = NS(load=lambda *q, **k: NS(transformer=NS(dim=N.DIM)), Engine=Small); Q_.W = Q_.H = 32; N.Port, N.DIR = Port_, T
+Q_.tiles, Q_.check, Q_.gpu_tail, sys.modules["ane_build"] = dict, lambda: None, lambda *q: None, NS(build=lambda *q: None)
+with contextlib.redirect_stdout(io.StringIO()): p = Q_.run(["x"])
+ok(p["failed"] == 1 and held[-1] == [] and len(held) > 4, "memory given back"); ok(made == [N.workers()], "no threads of its own")
+Q_.C, Q_.tiles, Q_.check, Q_.gpu_tail, N.Port, N.DIR, sys.modules["ane_build"] = old
 
 # ---- Apple's face detector fails: three tries, then the window hears that it was the detector; the search path doesn't grow
 import hybrid_faces as HF, macface; n, real = [], macface.detect

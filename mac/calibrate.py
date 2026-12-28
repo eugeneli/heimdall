@@ -75,7 +75,7 @@ def run(files, on=lambda share, text: None):
     on(0, "Measuring this Mac")
     with torch.inference_mode():
         tl = tiles(); check(); on(.03, "Measuring this Mac"); m = C.load(*files, ane=0); tm = m.transformer; blocks = A.BLOCKS; K.TILES.update(tl)
-        e = C.Engine(m, H, W, 42, mid_window=(14, 22), anchors=False); s = e._stream(0)
+        e = C.Engine(m, H, W, 42, mid_window=(14, 22), anchors=False)
         lq = torch.rand(21, 3, H, W, device="mps") * 2 - 1; lr = lq.transpose(0, 1)[None]
         e.decode(e.step(lr), lr)
         for _ in range(3): t = best(lambda: e.decode(e.step(lr[:, :, :8]), lr[:, :, :8]), 1)
@@ -85,8 +85,8 @@ def run(files, on=lambda share, text: None):
         try:
             import CoreML, coremltools                                       # noqa: F401
             from ane_build import build
-            e.release(False)                                                  # the GPU-only engine fills 14 GB, Core ML needs some too
-            on(.1, "Preparing the Neural Engine"); build(tm, [0], raw); w = A.Workers(); port = A.Port()
+            del lq, lr; e.release(False)                                      # the GPU-only engine fills 14 GB, Core ML needs some too
+            on(.1, "Preparing the Neural Engine"); build(tm, [0], raw); w = A.workers(); port = A.Port()
             def call():
                 j = port.submit(w, 0, K.handover(x), o)
                 with w.cv: w.cv.wait_for(lambda: j.done)
