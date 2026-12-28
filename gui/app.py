@@ -157,16 +157,15 @@ def kernel_state():
 AUTO = dict(small_faces="span", detail="light", grain="auto", steady="auto", skip="off", format="x264", crf=14, tilted="on",
             face_limit=[52, 60], match=0.85, deblock=True)
 HELP = {
-    "ai_size": ("Model size", "The size the model works at. A larger size gives more detail but renders more slowly."),
+    "ai_size": ("Model size", "Larger is more detailed but slower."),
     "output": ("Output size", "The size of the finished video."),
     "small_faces": ("Small faces", "How faces too small for the model are handled. SPAN sharpens them gently without inventing features. Bicubic only "
                                    "enlarges them."),
-    "detail": ("Keep original detail", "Restores real detail the model redrew, such as text, logos and thin lines. Stronger settings stay closer to the original but look softer. "
-                                     "Off is the sharpest, but small faces can warp."),
+    "detail": ("Keep original detail", "Brings back text, logos and thin lines. Stronger is softer."),
     "grain": ("Grain", "Restores the original's grain, which the model removes. This makes the file bigger."),
     "steady": ("Steady detail", "Stops fine detail from shimmering when the camera moves. Auto uses it only in those scenes."),
     "skip": ("Skip frames (beta)", "Trades some quality for speed. Calm scenes render faster, but their sharpness can vary."),
-    "format": ("Video format", "8-bit H.264 plays almost everywhere. 10-bit has smoother gradients, but not every TV or phone can play it. AV1 makes smaller files, but older devices may not play it."),
+    "format": ("Video format", "H.264 plays on more devices. AV1 makes smaller files."),
     "deinterlace": ("Deinterlacing", "For interlaced video. Full motion is the smoothest, but it doubles the render time."),
     "crf": ("File quality", "Lower numbers keep more detail and make bigger files."),
     "tilted": ("Tilted faces", "Improves faces that are tilted or sideways."),
@@ -676,7 +675,7 @@ class App(QObject):
     def _size_notes(self):
         """what holds for several sizes of the list, said once above it"""
         L = self.sizes(); low = [o for o in L if o["fits"] and o["low_scale"]]; m = max(low, key=lambda o: o["w"], default=None)
-        return (f" {m['w']}x{m['h']}{' and smaller' * (len(low) > 1)} may look rough." if low else "") + (" The gray ones don't fit the memory limit." if any(not o["fits"] for o in L) else "")
+        return (f" {m['w']}x{m['h']}{' and below' * (len(low) > 1)} may look rough." if low else "") + (" Gray: not enough memory." if any(not o["fits"] for o in L) else "")
 
     @Slot(str, result="QVariantMap")
     def setting(self, key):
