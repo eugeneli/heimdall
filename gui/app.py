@@ -456,7 +456,7 @@ class App(QObject):
         if e == "index":
             import numpy as np
             pts = np.load(self.dir / "index.npy", mmap_mode="r"); self.index.pts, self.index.frames = pts, len(pts)
-            if len(pts) != self.info["frames"]: self.info["frames"] = self.player.total = len(pts); self.changed.emit(); self.settingsChanged.emit()
+            if len(pts) != self.info["frames"]: self.info["frames"] = len(pts); self.player.resize(len(pts)); self.changed.emit(); self.settingsChanged.emit()
             self.player.left.cache.clear(); self.player.refresh()               # (pictures so far were found with estimated numbers)
         elif e == "timing":
             if self.src == self.path: self._fields(grid=m["grid"], holes=m["holes"], even=m["even"] or None, fields=m.get("fields") or None)
@@ -688,7 +688,9 @@ class App(QObject):
 
     @Slot(str, int)
     def choose(self, key, i):
-        v, _, ok = self.options(key)[i]; own = self.project["settings"]
+        L = self.options(key) if self.info else []
+        if not 0 <= i < len(L): return
+        v, _, ok = L[i]; own = self.project["settings"]
         if not ok or self.render.locked: return
         if key == "deinterlace": self._deinterlace(v); return
         own.pop(key, None)
@@ -889,7 +891,12 @@ class App(QObject):
         if p: p["pick"] = self.next_pick(); p.pop("hidden", None)
         else:
             self.project["picked"] = name
-            for q in L if name else []: self.own(q) and q.update(hidden=True)
+            inside = {x["preview"]: x["pick"] for x in self.fixer.fixes if x.get("preview") and not x["undo"]}
+            for q in [q for q in L if name and self.own(q)]:
+                q["hidden"] = True
+                if inside.get(q["file"]) != q.get("pick"): continue
+                for p in self.project["previews"]:                             # it is in the picture that is shown now, and so is what lies under it
+                    if p.get("pick", 0) < q["pick"] and p["lo"] < q["hi"] and p["hi"] > q["lo"]: p["hidden"] = True
         self.save_timer.start(); self._flip_was = self._flip(); self.previewsChanged.emit()
 
     def _flip(self):

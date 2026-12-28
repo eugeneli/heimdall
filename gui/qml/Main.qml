@@ -19,6 +19,7 @@ Window {
     readonly property bool fixing: Fixer.info.state === "draw" || Fixer.info.state === "make"
     property bool quitting: false; property bool deleting: false
     readonly property bool onControl: !!(activeFocusItem && activeFocusItem.isControl)
+    onWidthChanged: closeMenu(); onHeightChanged: closeMenu()               // (it would stay where its button was)
     onClosing: e => {
         if (root.going && !root.quitting) { e.accepted = false; leaving.visible = true; leaving.forceActiveFocus(); return }
         if (!root.quitting) {
@@ -31,7 +32,8 @@ Window {
     Connections {
         target: App
         function onSettingsChanged() { root.settingsTick++ }
-        function onChanged() { root.look(.5, .5, 1); root.settingsTick++ }
+        function onChanged() { root.closeMenu(); root.look(.5, .5, 1); root.settingsTick++ }
+        function onKeysChanged() { root.closeMenu() }
     }
 
     function look(x, y, z) { const m = .5 / z; zoom = z; cx = Math.max(m, Math.min(1 - m, x)); cy = Math.max(m, Math.min(1 - m, y)) }
@@ -205,7 +207,7 @@ Window {
                         Btn { visible: App.flipInfo.count > 1; icon: "left"; quiet: true; implicitHeight: 24; implicitWidth: 24; hint: "Switch version (X)"; anchors.verticalCenter: parent.verticalCenter; onClicked: App.flip(-1) }
                         Label {
                             text: App.flipInfo.text + (App.flipInfo.count > 1 ? "   " + App.flipInfo.pos + " of " + App.flipInfo.count : "")
-                            font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; width: Math.min(implicitWidth, up.width - 118)
+                            font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; width: Math.max(0, Math.min(implicitWidth, up.width - 118))
                         }
                         Btn { visible: App.flipInfo.count > 1; icon: "right"; quiet: true; implicitHeight: 24; implicitWidth: 24; hint: "Switch version (X)"; anchors.verticalCenter: parent.verticalCenter; onClicked: App.flip(1) }
                         Btn { id: rm; visible: App.flipInfo.own && !root.going; icon: "close"; quiet: true; implicitHeight: 24; implicitWidth: 24; hint: "Remove preview"; anchors.verticalCenter: parent.verticalCenter; onClicked: App.removePreview() }
@@ -216,7 +218,7 @@ Window {
 
         Item {
             id: transport; visible: !Render.live; width: parent.width; height: tight ? 76 : 34; anchors.bottom: line.top; anchors.bottomMargin: line.above + (root.fixing || Fixer.anyLook ? 8 : 4)      // room for Compare above the timeline
-            readonly property bool tight: !root.fixing && left.width + 16 + acts.width > width
+            readonly property bool tight: root.fixing ? left.width + tools.width + stop.width + 16 > width : left.width + 16 + acts.width > width
             Row {
                 id: left; spacing: 8; y: 0; height: 34
                 Btn { icon: Player.playing ? "pause" : "play"; quiet: true; hint: Player.playing ? "Pause (Space)" : "Play (Space)"; onClicked: Player.toggle() }
@@ -227,12 +229,12 @@ Window {
                 Btn { visible: root.zoom > 1; text: root.zoom.toFixed(1) + "x"; quiet: true; hint: "Reset zoom (double-click)"; onClicked: root.look(.5, .5, 1) }
             }
             Row {                                                            // the fix tool
-                id: tools; visible: root.fixing; spacing: 8; anchors.verticalCenter: parent.verticalCenter; x: acts.x + (acts.width - width) / 2; readonly property bool free: Fixer.info.state === "draw"
+                id: tools; visible: root.fixing; spacing: 8; y: transport.tight ? 43 : 1; x: transport.tight ? 0 : Math.max(left.width + 8, Math.min(transport.width - stop.width - 8 - width, (transport.width - width) / 2)); readonly property bool free: Fixer.info.state === "draw"
                 Btn { icon: "whole"; hint: "Whole picture"; active: tools.free; onClicked: Fixer.wholePicture() }
                 Btn { id: lb; text: Fixer.info.length; icon: "down"; active: tools.free; hint: "Fix length. Stops at scene changes."; onClicked: root.openMenu(lb, Fixer.lengths, Fixer.info.lengthIndex, i => Fixer.setLength(i)) }
             }
             Row {
-                visible: root.fixing; spacing: 8; anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                id: stop; visible: root.fixing; spacing: 8; y: tools.y; anchors.right: parent.right
                 Btn { text: "Cancel"; active: tools.free; onClicked: Fixer.cancel() }
             }
             Row {
@@ -325,7 +327,7 @@ Window {
 
     // ------------------------------------------------------------ closing while a render runs
     Ask {
-        id: leaving; title: "A render is running"
+        id: leaving; title: "A render is running"; firm: root.rd.state === "pausing"
         text: root.rd.state === "pausing" ? "Pausing..." : "It can go on without this window. Open the app again to see how far it is."
         Btn { text: "Cancel"; quiet: true; active: root.rd.state !== "pausing"; onClicked: leaving.visible = false }
         Btn { text: "Pause and close"; active: root.rd.state !== "pausing"; onClicked: Render.closing("pause") }

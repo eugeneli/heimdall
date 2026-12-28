@@ -119,6 +119,10 @@ class Fixer(QObject):
 
     def folder(self, id): return self.app.dir / "fixes" / id
 
+    def goes_in(self, x):
+        """the folder with what a video gets of a fix: its box, or the whole picture"""
+        return self.folder(x["id"]) / "whole" if x.get("whole") else self.folder(x["id"])
+
     def out(self):
         """size of the finished video the fixes go into"""
         s = self._render(); return (s["settings"]["output"] if s else None) or self.app.value("output")
@@ -511,14 +515,27 @@ class Fixer(QObject):
             if p["asked"] != asked or any(x["lo"] < p["hi"] and x["hi"] > p["lo"] for x in out + [x for n, x in F if n <= k]): out.append(p)
         return out
 
+    def _whole(self, asked, lo, hi):
+        """The player shows a fix with the picture it was made on. Where the video looks different around the box, the whole picture goes in"""
+        a = self.app; L = sorted((p for p in a.project["previews"] if not p.get("fix") and p["hi"] - p["lo"] >= 2 and a.live(p)), key=lambda p: p.get("pick", 0))
+        for x in self.fixes:
+            p = next((p for p in a.project["previews"] if p.get("fix") == x["id"]), None)
+            if p is None or x["applied"] or x["undo"] or "whole" in x or x["lo"] >= hi or x["hi"] <= lo: continue
+            under = next((q for q in reversed(L) if q.get("pick", 0) < p.get("pick", 0) and q["lo"] < x["hi"] and q["hi"] > x["lo"]), None)
+            x["whole"] = x["asked"] != (under["asked"] if under else asked) or bool(under and not (under["lo"] <= x["lo"] and x["hi"] <= under["hi"]))
+            if x["whole"]: self._picture(p, self.goes_in(x), x["version"])
+
     def _enter(self, p):
         """a preview becomes a fix of the whole picture"""
-        a = self.app; n = a.project["fix_count"] = a.project.get("fix_count", 0) + 1; id = f"fix_{n:04d}"; d = self.folder(id); d.mkdir(parents=True, exist_ok=True)
-        w, h = p["asked"]["output"]; E = [0, a.info["frames"], *(a.cuts or [])]
+        a = self.app; n = a.project["fix_count"] = a.project.get("fix_count", 0) + 1; id = f"fix_{n:04d}"; self._picture(p, self.folder(id), "preview"); w, h = p["asked"]["output"]
+        self.fixes.append(dict(id=id, lo=p["lo"], hi=p["hi"], version="preview", out=[w, h], applied=False, undo=False, asked=p["asked"], preview=p["file"], pick=p.get("pick", 0)))
+
+    def _picture(self, p, d, name):
+        """a preview's file as a fix of the whole picture, in the folder d"""
+        a = self.app; d.mkdir(parents=True, exist_ok=True); w, h = p["asked"]["output"]; E = [0, a.info["frames"], *(a.cuts or [])]
         (d / "fix.json").write_text(json.dumps(dict(lo=p["lo"], hi=p["hi"], first=p["first"], out=[w, h], region=[0, 0, w, h], feather=0, whole=True,
                                                     fade=[p["lo"] not in E, p["hi"] not in E], path=[[w / 2, h / 2, w, h]] * (p["hi"] - p["lo"]))), encoding="utf8")
-        self._same(a.dir / p["file"], d / "raw_preview.mp4")
-        self.fixes.append(dict(id=id, lo=p["lo"], hi=p["hi"], version="preview", out=[w, h], applied=False, undo=False, asked=p["asked"], preview=p["file"], pick=p.get("pick", 0)))
+        (d / f"raw_{name}.mp4").unlink(missing_ok=True); self._same(a.dir / p["file"], d / f"raw_{name}.mp4")
 
     def take_previews(self, asked, lo, hi, started=False):
         """the list of fixes gets the previews of today; started: the video may have earlier ones in it, which then have to come out"""
@@ -529,7 +546,14 @@ class Fixer(QObject):
             elif started: x["undo"] = True
             else: self._leave(x)
         for p in L: self._enter(p)
+        self._whole(asked, lo, hi)
+        if started: self._order()
         self.app.save()
+
+    def _order(self):
+        """what is on top in the player goes in last"""
+        picks = {p["fix"]: p.get("pick", 0) for p in self.app.project["previews"] if p.get("fix")}
+        self.fixes.sort(key=lambda x: 0 if x["applied"] else x["pick"] if x.get("preview") else picks.get(x["id"], 0))
 
     def _leave(self, x): self.fixes.remove(x); self._drop(x["id"])
 
@@ -538,18 +562,18 @@ class Fixer(QObject):
         for x in [x for x in self.fixes if x.get("preview")]: self._leave(x)
 
     def for_render(self, size, lo, hi):
-        return [dict(folder=str(self.folder(x["id"])), version=x["version"], undo=x["undo"], id=x["id"], out=list(size)) for x in self.fixes
+        return [dict(folder=str(self.goes_in(x)), version=x["version"], undo=x["undo"], id=x["id"], out=list(size)) for x in self.fixes
                 if x["lo"] < hi and x["hi"] > lo]
 
     def begin_render(self, asked, lo, hi):
         """a new render starts from nothing: what was taken back in its frames is gone, everything else there goes in"""
-        self.given_up(); self.take_previews(asked, lo, hi); picks = {p["fix"]: p.get("pick", 0) for p in self.app.project["previews"] if p.get("fix")}
-        self.fixes.sort(key=lambda x: 0 if x["applied"] else x["pick"] if x.get("preview") else picks.get(x["id"], 0))      # what is on top in the player goes in last
+        for x in self.fixes: x["applied"] or x.pop("whole", None)
+        self.given_up(); self.take_previews(asked, lo, hi, True)
         L = [x for x in self.fixes if x["lo"] < hi and x["hi"] > lo]
         for x in [x for x in L if x["undo"]]: self._forget(x); L.remove(x)
         for x in L:
             x["applied"] = False
-            for f in [*self.folder(x["id"]).glob("before_*.mp4"), *self.folder(x["id"]).glob("new_*.mp4")]: f.unlink(missing_ok=True)
+            for f in [*self.goes_in(x).glob("before_*.mp4"), *self.goes_in(x).glob("new_*.mp4")]: f.unlink(missing_ok=True)
         self.listChanged.emit()
 
     def rendered(self, ids):
@@ -577,6 +601,7 @@ class Fixer(QObject):
     def apply(self):
         a = self.app; s = a.render.spec()
         if not self._todo() or self.p or a.job or self.state or a.project.get("review"): return
+        for x in self.fixes: x["applied"] or x.pop("whole", None)
         from app import Process, write_json
         lo, hi = a.render.stretch(); self.take_previews(s["asked"], lo, hi); T = [x for x in self.fixes if x["applied"] == x["undo"] and x["lo"] < hi and x["hi"] > lo]
         picks = {p["fix"]: p.get("pick", 0) for p in a.project["previews"] if p.get("fix")}; T.sort(key=lambda x: x["pick"] if x.get("preview") else picks.get(x["id"], 0))
@@ -585,7 +610,7 @@ class Fixer(QObject):
         old = Path(s["out"]); new = old.with_stem(old.stem + " (fixed)"); k = 2
         while new.exists(): new = old.with_stem(f"{old.stem} (fixed {k})"); k += 1
         self.fixes[:] = [x for x in self.fixes if x not in T or x["undo"]] + [x for x in T if not x["undo"]]      # (the list keeps the order they went in)
-        P = [dict(folder=str(self.folder(x["id"])), version=x["version"], undo=x["undo"], id=x["id"], out=s["settings"]["output"]) for x in ops]
+        P = [dict(folder=str(self.goes_in(x)), version=x["version"], undo=x["undo"], id=x["id"], out=s["settings"]["output"]) for x in ops]
         write_json(a.dir / "apply.json", dict(first=a.render.stretch()[0], source=a.src, folder=str(a.dir), rendered=str(old), out=str(new),
                                               codec=s["settings"]["format"], crf=s["settings"]["crf"], preset=s["preset"], patches=P))
         self.going = dict(picks=a.project.get("picks", 0), old=str(old), new=str(new), all=[x["id"] for x in ops], done=[x["id"] for x in T if not x["undo"]],
@@ -649,7 +674,7 @@ class Fixer(QObject):
             self.swapping = False; a.render._look(True); a.notice("engine", "Another program is using the video. Close it there and try again."); return
         r = a.project.pop("review")
         for i in r.get("all", []):
-            try: X.accept(self.folder(i), keep)
+            try: X.accept(self.folder(i), keep); X.accept(self.folder(i) / "whole", keep)
             except OSError: pass
         a.render.spec()["out"] = str(old); self.swapping = False; a.save()
         if keep: self._settle([x for x in self.fixes if x["id"] in r["done"]], [x for x in self.fixes if x["id"] in r["gone"]], r.get("picks"))

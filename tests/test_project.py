@@ -208,4 +208,21 @@ p5 = new(15, 60, S2); F.begin_render(S1, 0, 120); P["render"]["finished"] = 1; P
 ok(p5 not in P["previews"] and "preview" not in F.fixes[0] and F.fixes[0]["applied"] and not F._todo() and a._shown(5) is r.parts[0], "finished")
 a.player.goto(65); ok(F.here["text"] == "Preview", F.here); p6 = new(16, 60, S1); ok(F._todo() == [p6] and F.strip["text"] == "1 change to apply" and not F.here["ok"], "a new preview for the finished video")
 a._pick(str(one)); ok(not F._todo(), "the video is fine as it is"); P.update(fixes=[], previews=[]); P.pop("render")
+# the picture shown now has a preview in it, and so what lies under that one too
+P["render"] = dict(id="10", file=a.src, out=str(T / "o10.mp4"), size=S1["size"], source=list(a.source()), settings=S1, label="", asked=S1)
+low, top = new(21, 40, S2), new(22, 50, S2); F.begin_render(S1, 0, 120); r.state = "paused"
+r.parts = [dict(file=str(one), lo=0, hi=120, first=0, fps=[30, 1], label="", asked=S1)]; a.player.goto(55); a._pick(str(one))
+ok(low.get("hidden") and top.get("hidden") and a._shown(55) is r.parts[0], "nothing older comes up")
+r.state, r.parts = "", []; P.update(fixes=[], previews=[]); P.pop("render")
+# a fix made on a preview with other settings brings that picture along; what is on top goes in last
+def fixed(k, lo, asked, **kw):
+    p = new(k, lo, asked); p["fix"] = i = f"fix_{k:04d}"; F.folder(i).mkdir(parents=True, exist_ok=True)
+    x = dict(id=i, lo=p["lo"], hi=p["hi"], version="span", out=S1["output"], applied=False, undo=False, asked=asked, **kw); P["fixes"].append(x); return x
+new(23, 60, S2); f1, f2 = fixed(24, 0, S2), fixed(25, 60, S2); F.take_previews(S1, 0, 120, True)
+ok(f1["whole"] and not f2["whole"] and F.goes_in(f1).name == "whole" and (F.goes_in(f1) / "raw_span.mp4").exists() and F.goes_in(f2) == F.folder(f2["id"]), "the picture around a fix")
+P["fixes"].reverse(); F.take_previews(S1, 0, 120, True); ok([x["id"] for x in F.fixes if not x.get("preview")] == [f1["id"], f2["id"]], "the order of the player")
+P.update(fixes=[], previews=[])
+# fewer frames than the file's header says, a menu that is out of date, and a resize while the video closes
+a.player.goto(110); a.player.resize(100); ok(a.player.target == 99 and a.player.total == 100, "behind the end"); a.player.resize(120)
+a.choose("detail", 99); a.choose("detail", -1); a.player.close(); a.player.refresh(); ok(a.player.total == 0, "closed")
 print(f"project: {checks} checks passed", flush=True); a.quit(); os._exit(0)

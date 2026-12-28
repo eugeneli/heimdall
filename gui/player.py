@@ -92,10 +92,15 @@ class Player(QObject):
         self.left.clip_at = lambda f: (clip, 0, self.total - 1); self.target, self.shown = 0, -1
 
     def close(self):
-        self.pause()
+        self.pause(); self.total = 0
         for s in (self.left, self.right):
             s.dec.idle(); s.cache.clear(); s.clip_at = lambda f: None
             if s.pane: s.pane.show(None)
+
+    def resize(self, n):
+        """the file is read now and has another number of frames than its header says"""
+        self.total = n
+        if self.target >= n: self.pause(); self.target = max(0, n - 1); self.frameChanged.emit()
 
     def shutdown(self):
         self.pause(); self.left.dec.close(); self.right.dec.close()

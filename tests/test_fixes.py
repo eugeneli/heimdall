@@ -68,6 +68,8 @@ with tempfile.TemporaryDirectory() as t:
     (d / "fix.json").write_text(json.dumps(dict(lo=10, hi=40, first=5, out=[W, H], region=[0, 0, W, H], feather=0, whole=True, fade=[False, True], path=[[W / 2, H / 2, W, H]] * 30)))
     put(base, t / "p.mp4", [(d, "preview", False)]); got = frames(t / "p.mp4")
     same(got[10:32], [picture(i, 2).astype(int) for i in range(10, 32)], "a preview"); same(got[:10] + got[40:], orig[:10] + orig[40:], "around it")
+    fade = lambda f, v, *x: (lambda p: (p.within(*x).fade, p.close())[0])(X.Patch(f, v)); checks += 1
+    assert [list(map(bool, L)) for L in (fade(d, "preview", 0, N), fade(d, "preview", 0, 40), fade(A, "span", 10, 35))] == [[False, True], [False, False], [True, True]], "no fade where the video ends"
     big = (W * 3 // 2, H * 3 // 2); y = np.full((big[1] * 3 // 2, big[0]), 300, np.uint16); p = X.Patch(d, "preview", out=big); p.blend(12, y, FPS); p.close(); checks += 1
     assert abs(y[:big[1]].mean() - picture(12, 2)[:H].mean()) < 4 and abs(y[big[1]:].mean() - 572) < 4, "another size"
     p = X.Patch(A, "span", out=big); m = p.mask(12); checks += 1

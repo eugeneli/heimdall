@@ -7,7 +7,7 @@ Rectangle {
     property color fill: Theme.button
     readonly property bool isControl: true
     signal clicked()
-    implicitHeight: 32; implicitWidth: text ? row.implicitWidth + 24 : 34; radius: 7; activeFocusOnTab: active
+    implicitHeight: 32; implicitWidth: text ? row.implicitWidth + 24 : 34; radius: 7; activeFocusOnTab: active || activeFocus
     color: !active ? (quiet ? "transparent" : "#202022") : primary ? (m.containsMouse ? Theme.accentHover : Theme.accent) : m.containsMouse ? Theme.buttonHover : quiet ? "transparent" : fill
     border.width: activeFocus || on ? 1 : 0; border.color: primary ? "#ffffff" : Theme.accent
     Accessible.role: Accessible.Button; Accessible.name: text || hint; Accessible.onPressAction: if (active) clicked()

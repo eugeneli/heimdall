@@ -109,7 +109,7 @@ def accept(folder, yes=True):
 class Patch:
     """one fix in one version, ready to be blended into pictures of the size out, whatever size it was made for"""
     def __init__(self, folder, version, undo=False, id=None, out=None):
-        d = json.loads((Path(folder) / "fix.json").read_text(encoding="utf8")); self.id, self.undo = id, undo
+        d = json.loads((Path(folder) / "fix.json").read_text(encoding="utf8")); self.id, self.undo, self.plain = id, undo, "first" in d
         self.lo, self.hi, self.out = d["lo"], d["hi"], tuple(d["out"])
         self.region, self.path, self.fade, self.f, self.whole = d["region"], np.array(d["path"], np.float32), d["fade"], d["feather"], d["whole"]
         if out and tuple(out) != self.out:
@@ -121,6 +121,11 @@ class Patch:
         if undo:                                        # the newest first: after a crash some frames were done twice
             for f in sorted(self.folder.glob("before_*_*.mp4"), key=lambda f: -f.stat().st_mtime):
                 a, b = map(int, f.stem.split("_")[1:]); self.before.append((a, b, Clip(f, a, size)))
+
+    def within(self, a, b):
+        """the video has only frames [a, b): a preview doesn't fade where it starts or ends. (The picture of a fix has its fade in it already)"""
+        if self.plain: self.fade = [self.fade[0] and self.lo > a, self.fade[1] and self.hi < b]
+        return self
 
     def picture(self, i):
         for a, b, c in self.before:
@@ -242,7 +247,7 @@ def main(job):
         old = Path(J["rendered"]); need = old.stat().st_size * 2.1
         if (platform_mac.free_gb(out.parent) * 2 ** 30 if sys.platform == "darwin" else shutil.disk_usage(out.parent).free) < need: raise OSError(f"not enough disk space: {need / 2 ** 30:.0f} GB are needed next to the video")
         for p in J["patches"]: accept(p["folder"], False)
-        n = U.packets(old); made = splice(old, a, [Patch(**p) for p in J["patches"]], J["first"], J["crf"], J["preset"], tick)
+        n = U.packets(old); made = splice(old, a, [Patch(**p).within(J["first"], J["first"] + n) for p in J["patches"]], J["first"], J["crf"], J["preset"], tick)
         send("progress", done=1, total=1)
         info, scan = U.probe(J["source"]), U.scan(J["source"], Path(J["folder"]))
         # the same sound again: copied, or encoded the same way
