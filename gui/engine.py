@@ -5,7 +5,7 @@ code (hybrid_recavsr.render_segment), so a preview is what the full render would
 
 It ends when its stdin closes. Everything the pipeline prints goes to stderr (engine.log).
 """
-import json, os, sys, threading, time
+import collections, json, os, sys, threading, time
 from pathlib import Path
 
 ROOT, DATA = Path(__file__).resolve().parents[1], Path(sys.argv[1])
@@ -68,6 +68,38 @@ def pictures_ok(mean, src, pts):
     return not off or (np.median([x[0] for x in off]) <= 20 and .5 < np.median([x[1] for x in off]) < 2)
 
 
+def free_ram():
+    """bytes of normal memory that no program uses"""
+    import ctypes
+    class M(ctypes.Structure): _fields_ = [("size", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [(k, ctypes.c_uint64) for k in ("phys", "phys_free", "page", "page_free", "virt", "virt_free", "x")]
+    m = M(); m.size = ctypes.sizeof(m); ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)); return min(m.phys_free, m.page_free)
+
+
+class RamKept:
+    """NVIDIA: what the model made in the last previews, in normal memory (a Mac: mac_render.py). Another grain, detail or output size
+    then needs no new run of the model. The oldest go first"""
+    MOST = 5 * 2 ** 30
+
+    def __init__(self): self.d, self.most, self.bytes, self.tag = collections.OrderedDict(), 0, 0, None
+    def limit(self, most): self.most = most; self._fit(0)
+
+    def _fit(self, n):
+        while self.d and self.bytes + n > self.most: self.bytes -= self.d.popitem(last=False)[1][1]
+
+    def get(self, k):
+        if (self.tag, k) in self.d: self.d.move_to_end((self.tag, k)); return self.d[self.tag, k][0]
+
+    def room(self, n):
+        """makes room for n bytes, if they fit at all"""
+        if n > self.most: return False
+        self._fit(n); return True
+
+    def add(self, k, L, n):
+        if (self.tag, k) not in self.d and self.room(n): self.d[self.tag, k] = L, n; self.bytes += n
+
+    def clear(self): self.d.clear(); self.bytes = 0
+
+
 class Engine:
     def __init__(self):
         self.rt = None; self.lean, self.tight, self.learned, self.skip = False, set(), (), False; self.cancel = threading.Event()
@@ -126,15 +158,20 @@ class Engine:
         if self.slow: send("note", id=self.id, kind="no_neural")
 
     def heads(self, src, a, b, d):
-        """Mac: the search for heads the face detector missed, as before a full render, so that a preview has the same faces"""
+        """the search for heads the face detector missed, as before a full render, so that a preview has the same faces"""
         import subprocess, hybrid_pose as HP, recavsr_util as U, torch
         if HP.ensure(src, a, b, gpu=False) is not None or not (Path(torch.hub.get_dir()) / "checkpoints" / "keypointrcnn_resnet50_fpn_coco-fc266e95.pth").exists(): return
+        if not MAC:                                                            # it has the card while the model waits; on a small one the model makes room
+            free = lambda: self.clean() or torch.cuda.mem_get_info()[0] / sizing.GB
+            if free() < self.HEADS_GB: self.aside()
+            if free() < self.HEADS_GB: return
         p = subprocess.Popen([sys.executable, "-I", "-X", "utf8", str(ROOT / "hybrid_pose.py"), src, str(d / f"pose_{U.source_key(src)}_{a}_{b}.json"), "--start", str(a), "--end", str(b)],
                              cwd=str(ROOT), stdin=subprocess.DEVNULL)
         try:
             while p.poll() is None: self.check(); time.sleep(.05)
         except Cancelled: p.kill(); p.wait(); raise
 
+    HEADS_GB = 3.7                                 # what that search needs
     WHOLE = 300                                    # frames: a longer shot is only searched for faces around the preview
 
     def shot_faces(self, src, n, a, b, s, cuts, plan, width, small, work, run):
@@ -149,7 +186,7 @@ class Engine:
         d = work / f"shot_{lo}_{hi}_{limit}"; d.mkdir(exist_ok=True); U.drop_broken(d)
         with ThreadPoolExecutor(1) as ex:                                      # both at once: one needs the CPU, the other the GPU
             scan = ex.submit(FX._scan_dense, src, n, skip, lo, hi, d)
-            if MAC and small: self.heads(src, *near(200, 250), work.parent)    # (this one mostly takes time to start, so it goes further; next to the model there is no room for it on an NVIDIA card)
+            if small: self.heads(src, *near(200, 250), work.parent)            # (this one mostly takes time to start, so it goes further)
             scan.result()
         W = FX.segment_weights(src, n, skip, lo, hi, [c for c in cuts if lo < c < hi], width, d, False)
         T = [t for t in json.loads((d / f"tilted_{lo}_{hi}.json").read_text()) if t[0] - 8 < b and t[1] + 8 >= a]
@@ -213,14 +250,16 @@ class Engine:
             if MAC:
                 from mac_render import Kept
                 self.kept = self.rt.kept = self.kept or Kept()                 # another grain, detail or output size needs no new run of the model
+            elif m["cmd"] != "build":
+                self.kept = self.rt.kept = self.kept or RamKept(); self.kept.limit(min(RamKept.MOST, self.kept.bytes + free_ram() // 3))
             for k, (size, self.lean) in enumerate(tries):
                 r = None
-                if self.kept:
+                if MAC:
                     left = sizing.room_to_keep(*size, m["memory_gb"] - sizing.spare(self.torch.cuda.get_device_name()), self.learned, wh, self.skip, self.resident(size, wh, m["memory_gb"]) < 0)
                     self.kept.limit(int(left * sizing.GB)); self.kept.top = self.kept.bytes
                 try: r = self.render(m, S, size)
                 except self.torch.OutOfMemoryError: self.settle()
-                if not r and self.kept and self.kept.top:                      # those frames take memory too: once more without them
+                if MAC and not r and self.kept.top:                      # those frames take memory too: once more without them
                     self.kept.clear(); self.kept.limit(0); self.clean()
                     try: r = self.render(m, S, size)
                     except self.torch.OutOfMemoryError: self.settle()
@@ -237,7 +276,7 @@ class Engine:
             raise
         finally:
             stop.set(); self.lean = False
-            if MAC and self.rt: self.rt.kept = None                            # (only for previews)
+            if self.rt: self.rt.kept = None                            # (only for previews)
 
     def build(self, m):
         """compile everything a preview of this source, AI and output size needs, by making one of a small moving test picture"""
@@ -290,6 +329,7 @@ class Engine:
         H, FX, torch = self.H, self.FX, self.torch; src = m["file"]; self.index_for(src, m["index"]); pts = np.load(m["index"], mmap_mode="r"); n = len(pts)
         f0 = min(max(0, m["start"]), n - 1); f1 = min(n, f0 + m["frames"]); work = Path(m["work"]); work.mkdir(parents=True, exist_ok=True)
         import hybrid_pose; hybrid_pose.DIR = work.parent                      # missed heads, if a full render has looked for them
+        self.aside = lambda: H.setup_engine(self.rt, pipeline_args(H, src, m["out"], size, S, work / "job.json", 14, ("--resident=-1",)))      # the model waits in normal memory
         info = U.probe(src); s, cuts, sure = self.shot(src, pts, f0, f1, m.get("cuts"), work)
         # restart points as hybrid_faces.pieces sets them: every PIECE frames from the shot's start
         a = s + (f0 - s) // HF.PIECE * HF.PIECE
@@ -370,7 +410,7 @@ class Engine:
             out.unlink(missing_ok=True); raise Problem(BROKEN)
         self.clean(); peak = torch.cuda.own / sizing.GB if MAC else st["peak_reserved_gb"]      # (what is kept is no need of the render's)
         # shown is only what was asked for: the frames before it are the model's run-up, those after it what the last steps look ahead at
-        return dict(file=str(out), first=a, lo=f0, hi=f1, size=list(size), output=list(S["output"]), peak_gb=round(peak, 2), resident=args.resident, skip=self.skip, nan=st["nan_count"],
+        return dict(file=str(out), first=a, lo=f0, hi=f1, size=list(size), output=list(S["output"]), peak_gb=round(peak, 2), resident=args.resident, skip=self.skip, nan=st["nan_count"], kept=bool(st.get("kept_frames")),
                     retries=st["alloc_retries"], render_s=round(time.time() - t, 2), rendered=total, certain=sure,
                     ms_per_frame=round(1000 * sum(st["sec"].values()) / total, 1), gpu=torch.cuda.get_device_name(), fps=[info["fps"].numerator, info["fps"].denominator])
 
@@ -404,7 +444,7 @@ class Engine:
         self.clean(); return hook, auto
 
     def fix(self, m):
-        if self.kept: self.kept.clear()                                        # room for the fix
+        if MAC and self.kept: self.kept.clear()                                # room for the fix
         try: return self.guarded(m)
         except self.oom(): self.settle()
         self.clean(); self.lean = True                                         # once more with all of the model waiting in normal memory

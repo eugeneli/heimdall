@@ -199,6 +199,8 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
             mo = HM.segment_motion(a.input, A, B, info_scan["cuts"], Path(a.worker).parent)
             ra.mc_shots = {s for s, m in mo.items() if m >= a.mc_min_drift}
             say(f"  MC-StaticLock auto: {len(ra.mc_shots)} of {len(mo)} shots ({sum(e - s for s, e in shots if s in ra.mc_shots)} of {n} frames)")
+        kept = getattr(rt, "kept", None); reused = 0     # a preview: the frames the model made of a piece, from the previews before (gui/engine.py)
+        if kept: kept.tag = U.source_key(a.input), a.no_deblock, a.nvfp4_ffn, a.mid_win, a.keep_anchor, a.skip_frames
         post = R.Post(rt, ra, store, shots, A, writer)
         tail = {}; fix = Fixer(rt, wh[1], size, a.tone_anchor)
         keep = None if a.keep_detail == "off" else KD.Detail(torch, rt.F, fix.blur, a.keep_detail, wh[::-1], rt.lw)
@@ -248,11 +250,21 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
                     emit(g, x, p)
             else:
                 if keep is not None: keep.reset()
+                key = "piece", s, e2, esize; L = kept and kept.get(key)
+                if L:
+                    for g, x in L: store.pull_to(g - A + 1); finish(g, x.to(dev).float(), p)
+                    reused += len(L); torch.cuda.synchronize(dev); sec[kind] += time.perf_counter() - ts; frames[kind] += e - s; continue
+                L = []
+
+                def made(g, x):                                                  # x: a frame as the model made it
+                    b = x.numel() * x.element_size()
+                    if kept and (L or kept.room((e2 - s) * b)): L.append((g, x.cpu()))
+                    finish(g, x.float(), p)
                 if eng is None: eng = FC.Engine(rt.model, H, W, 42, dev)        # built once per segment, then reset per piece
                 else: eng.reset(42)
                 if a.skip_frames:
                     check_piece(i)
-                    skip_piece(rt, eng, skipper.pop(i), lambda: check_piece(i + 1), esize, lambda j, x: finish(A + j, x, p), through)
+                    skip_piece(rt, eng, skipper.pop(i), lambda: check_piece(i + 1), esize, lambda j, x: made(A + j, x), through)
                 else:
                     for start, valid, block in rt.block_schedule(e2 - s):
                         lo = s - A + start
@@ -263,10 +275,11 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
                         chunks = eng.decode(lat, lq)
                         while chunks:
                             rgb = chunks.pop(0); take = min(left, rgb.shape[2])
-                            for c in range(take): finish(g, rgb[0, :, c, :eh, :ew].float(), p); g += 1
+                            for c in range(take): made(g, rgb[0, :, c, :eh, :ew]); g += 1
                             left -= take; del rgb
                         assert left == 0
                 eng.release()
+                if len(L) == e2 - s: kept.add(key, L, sum(x.numel() * x.element_size() for _, x in L))
             torch.cuda.synchronize(dev); sec[kind] += time.perf_counter() - ts; frames[kind] += e - s
         assert not tail
         ps = post.finish()
@@ -274,7 +287,7 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
     os.replace(part, out)
     st = dict(frames=n, src_start=A, sec=sec, kind_frames=frames, wall_gpu_s=time.perf_counter() - t0, encode_drain_s=drain, enc_busy_s=writer.enc_busy,
               s_per_300f_steady=300 * sec["R"] / max(1, frames["R"]), face_frames=mix.n if mix else 0, writer_stall_s=writer.stall, source_mix_max=fix.mixed, grain_added=round(gr.added / max(1, (n + 49) // 50), 3) if a.grain != "off" else None,
-              through_model=through if a.skip_frames else None, peak_reserved_gb=torch.cuda.max_memory_reserved(dev) / 2 ** 30,
+              kept_frames=reused, through_model=through if a.skip_frames else None, peak_reserved_gb=torch.cuda.max_memory_reserved(dev) / 2 ** 30,
               alloc_retries=torch.cuda.memory_stats(dev).get("num_alloc_retries", 0) - r0, conv_busy_s=writer.conv_busy, **ps)
     Path(stats).write_text(json.dumps(st))
     say(f"  done: [{A}, {B}) {n}f in {st['wall_gpu_s']:.0f}s | ReCaVSR {frames['R']}f {st['s_per_300f_steady']:.1f} s/300f | external/source "

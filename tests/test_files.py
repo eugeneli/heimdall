@@ -346,6 +346,10 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
 
     # no memory for the versions of a fix: once more with the model out of the way
     class Full(Exception): pass
+    # what is kept of the last previews: the oldest goes first, nothing for what is too large, another video or setting is something else
+    K = EN.RamKept(); K.limit(100); K.tag = "a"; K.add(1, ["x"], 40); K.add(2, ["y"], 40); K.get(1); K.add(3, ["z"], 40); ok([K.get(k) for k in (1, 2, 3)] == [["x"], None, ["z"]] and K.bytes == 80, "the oldest")
+    K.add(4, [], 101); ok(K.get(4) is None and K.bytes == 80 and not K.room(101), "too large"); K.tag = "b"; ok(K.get(1) is None, "another setting"); K.limit(50); ok(K.bytes == 40, "a lower limit")
+    ok(EN.MAC or EN.free_ram() > 2 ** 28, "free memory")
     E = EN.Engine(); E.rt, E.torch, n = 1, NS(OutOfMemoryError=Full), []; E.settle = E.clean = lambda: None
     def versions(m):
         n.append(E.lean)

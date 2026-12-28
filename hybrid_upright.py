@@ -72,6 +72,7 @@ def build(rt, FC, tilted, reader, A, B, cuts, wh, size, piece, ov, warm, say=pri
     render); wh = source (w, h); size = output (oh, ow). Returns hook(k, u8) or None."""
     torch, F = rt.torch, rt.F
     oh, ow = size; m = oh / wh[1]; mx = ow / wh[0]
+    memo = getattr(rt, "kept", None); memo = memo if hasattr(memo, "tag") else None      # a preview: faces from the previews before (gui/engine.py)
     jobs = {}                                   # absolute frame -> [(region uint8 (rh,rw,3) cpu, x0, y0, cx, cy, face px, time weight)]
     kept = []                                   # the tracker can split one face into overlapping tracks: merge them into the
     for t in sorted(tilted, key=lambda t: t[0] - t[1]):     # longest (its samples win where both have one)
@@ -96,7 +97,11 @@ def build(rt, FC, tilted, reader, A, B, cuts, wh, size, piece, ov, warm, say=pri
         x0, y0, cw, ch = (int(round(v)) for v in crop)       # crop sizes rounded up to 32 px: few distinct engine sizes, so the
         cw, ch = min(wh[0] // 2 * 2, -(-cw // 32) * 32), min(wh[1] // 2 * 2, -(-ch // 32) * 32)   # kernels compiled for one are reused
         x0, y0 = min(max(0, x0 - (cw - int(crop[2])) // 2), wh[0] - cw), min(max(0, y0 - (ch - int(crop[3])) // 2), wh[1] - ch)
-        frames = []
+        key = "upright", a0, a1, c0, c1, x0, y0, cw, ch, tilt, z, repr(path), size, main_px, piece
+        if memo and (L := memo.get(key)):
+            for i, x in L: jobs.setdefault(i, []).append(x)
+            continue
+        L = []; frames = []
         for f in reader(a0, a1 - a0):
             c = f[y0:y0 + ch, x0:x0 + cw].to(rt.device).permute(2, 0, 1).float()
             frames.append(_turn(torch, F, c, tilt).clamp_(0, 255).round_().to(torch.uint8).permute(1, 2, 0).cpu())
@@ -113,8 +118,9 @@ def build(rt, FC, tilted, reader, A, B, cuts, wh, size, piece, ov, warm, say=pri
             reg = ((b.clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8).permute(1, 2, 0).cpu()
             cx, cy, px = (float(np.interp(i, P[:, 0], P[:, q])) for q in (1, 2, 3))
             tw = min(1.0, (i - a0 + 1) / FADE if a0 > c0 else 1.0, (a1 - i) / FADE if a1 < c1 else 1.0)
-            jobs.setdefault(i, []).append((reg, rx0, ry0, cx * mx, cy * m, px * m, max(0.0, tw)))
+            L.append((i, (reg, rx0, ry0, cx * mx, cy * m, px * m, max(0.0, tw)))); jobs.setdefault(i, []).append(L[-1][1])
         _engine_run(rt, FC, u8, esize, piece, ov, warm, sink); del u8
+        if memo: memo.add(key, L, sum(x[0].numel() for _, x in L))
         import gc; gc.collect(); torch.cuda.empty_cache()
         say(f"  upright tilted face [{a0}, {a1}) turned {tilt} deg, crop {cw}x{ch}, engine {esize[1]}x{esize[0]}, ~{round(z)} px")
     if not jobs: return None
