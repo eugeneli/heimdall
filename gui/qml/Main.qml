@@ -347,7 +347,7 @@ Window {
 
     // ------------------------------------------------------------ closing with work on a video
     Ask {
-        id: saving; property string what; title: "Save this work?"
+        id: saving; property string what; title: "Save your work?"
         text: what + (Fixer.strip.state === "ready" ? " " + Fixer.strip.text + "." : "") + "\nThis won't delete the original or finished videos."
         Btn { text: "Cancel"; quiet: true; onClicked: saving.visible = false }
         Btn { text: "Delete work"; onClicked: { root.quitting = root.deleting = true; root.close() } }

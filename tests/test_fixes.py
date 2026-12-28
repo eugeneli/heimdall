@@ -74,4 +74,9 @@ with tempfile.TemporaryDirectory() as t:
     assert abs(y[:big[1]].mean() - picture(12, 2)[:H].mean()) < 4 and abs(y[big[1]:].mean() - 572) < 4, "another size"
     p = X.Patch(A, "span", out=big); m = p.mask(12); checks += 1
     assert all(abs(q - 1.5 * r) <= 3 for q, r in zip(p.region, X.Patch(A, "span").region)) and m.shape == (p.region[3], p.region[2]) and m.max() > .3 and p.picture(12).shape == (p.region[3] * 3 // 2, p.region[2]), "a fix in another size"; p.close()
+    # the same with 8 bits: the video stays 8-bit with its own encoder headers, and what a fix doesn't touch stays as it was
+    import av, os; os.environ["RENDER_CODEC"] = "x264-8"; b8 = t / "base8.mp4"; video(b8); put(b8, t / "B8.mp4", [(B, "span", False)])
+    for f in (b8, t / "B8.mp4"):
+        with av.open(str(f)) as c: v = c.streams.video[0]; assert (v.pix_fmt, v.codec_context.profile) == ("yuv420p", "High"), (v.pix_fmt, v.codec_context.profile); checks += 1
+    same(frames(b8), frames(base), "8 bits, no fix"); same(frames(t / "B8.mp4"), frames(t / "onlyB.mp4"), "8 bits, one fix"); del os.environ["RENDER_CODEC"]
 print(f"fixes: {checks} checks passed")

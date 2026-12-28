@@ -244,9 +244,9 @@ class Writer:
         """the output file and its encoder: self.c, self.s"""
         w, h, fps, preset, crf = self.w, self.h, self.fps, self.preset, self.crf
         self.c = self.av.open(str(path), "w")
-        codec = os.environ.get("RENDER_CODEC", "x264")          # x264 | av1 (hybrid_recavsr --codec)
+        codec = os.environ.get("RENDER_CODEC", "x264")          # x264 | x264-8 | av1 (hybrid_recavsr --codec)
         s = self.c.add_stream("libsvtav1" if codec == "av1" else "libx264", rate=fps)
-        s.width, s.height, s.pix_fmt = w, h, "yuv420p10le"
+        s.width, s.height, s.pix_fmt = w, h, "yuv420p" if codec == "x264-8" else "yuv420p10le"      # (8 bits: PyAV converts the 10-bit frames, dithered)
         # PyAV opens the stream with thread_type SLICE, which makes libx264 cut each frame into 15 slices on 15 threads:
         # frame threading (x264's own default) is ~30% less encode time
         s.options = {"crf": str(crf), "preset": preset,

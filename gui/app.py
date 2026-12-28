@@ -166,7 +166,7 @@ HELP = {
     "grain": ("Grain", "Restores the original's grain, which the model removes. This makes the file bigger."),
     "steady": ("Steady detail", "Stops fine detail from shimmering when the camera moves. Auto uses it only in those scenes."),
     "skip": ("Skip frames (beta)", "Trades some quality for speed. Calm scenes render faster, but their sharpness can vary."),
-    "format": ("Video format", "10-bit H.264 plays on most computers, but not on every TV or phone. AV1 makes smaller files, but older devices may not play it."),
+    "format": ("Video format", "8-bit H.264 plays almost everywhere. 10-bit has smoother gradients, but not every TV or phone can play it. AV1 makes smaller files, but older devices may not play it."),
     "deinterlace": ("Deinterlacing", "For interlaced video. Full motion is the smoothest, but it doubles the render time."),
     "crf": ("File quality", "Lower numbers keep more detail and make bigger files."),
     "tilted": ("Tilted faces", "Improves faces that are tilted or sideways."),
@@ -180,14 +180,14 @@ CHOICES = {
     "grain": [("auto", "Original"), ("off", "Off")],
     "steady": [("auto", "Auto"), ("on", "On"), ("off", "Off")],
     "skip": [("off", "Off"), ("on", "On")],
-    "format": [("x264", "H.264, 10-bit"), ("av1", "AV1, 10-bit")],
+    "format": [("x264", "H.264, 10-bit"), ("x264-8", "H.264, 8-bit"), ("av1", "AV1, 10-bit")],
     "tilted": [("on", "On"), ("off", "Off")],
     "face_limit": [([40, 48], "40 to 48 px"), ([52, 60], "52 to 60 px"), ([70, 80], "70 to 80 px")],
     "match": [(1.0, "100%"), (0.85, "85%"), (0.5, "50%"), (0.0, "Off")],
     "deblock": [(True, "Light"), (False, "Off")],
 }
-BITS = {"x264": 0.30, "av1": 0.20}            # per pixel at the best quality: twice what test clips needed
-CRF = {"x264": ([14, 16, 18, 20], 14), "av1": ([16, 20, 24, 28], 16)}
+BITS = {"x264": 0.30, "x264-8": 0.30, "av1": 0.20}            # per pixel at the best quality: twice what test clips needed
+CRF = {"x264": ([14, 16, 18, 20], 14), "x264-8": ([14, 16, 18, 20], 14), "av1": ([16, 20, 24, 28], 16)}
 # besides the sizes: what changes a preview's picture
 PREVIEW_KEYS = ("small_faces", "detail", "grain", "steady", "skip", "tilted", "face_limit", "match", "deblock")
 
@@ -776,7 +776,7 @@ class App(QObject):
     def file_gb(self):
         """the largest the finished video can get"""
         w, h = self.value("output"); f = self.value("format")
-        return (self.part()[1] - self.part()[0]) * w * h * BITS[f] * 2 ** (-(self.value("crf") - (14 if f == "x264" else 16)) / 6) / 8 / 2 ** 30
+        return (self.part()[1] - self.part()[0]) * w * h * BITS[f] * 2 ** (-(self.value("crf") - CRF[f][1]) / 6) / 8 / 2 ** 30
 
     def _disk(self):
         if not self.info or not self.value("output"): return ""
@@ -840,7 +840,7 @@ class App(QObject):
                 if b["own"]: self.unload()
             else: self._build()
 
-    buildText = Property(str, lambda s: "" if not s.build else "Optimizing for this hardware in the background..." + (f" {s.build['part']:.0%}" if s.build["part"] >= 0 else ""), notify=buildChanged)
+    buildText = Property(str, lambda s: "" if not s.build else "Optimizing for your hardware in the background..." + (f" {s.build['part']:.0%}" if s.build["part"] >= 0 else ""), notify=buildChanged)
 
     def _start_engine(self, low=False):
         self.engine = Process([ROOT / "gui" / "engine.py", DATA], DATA / "engine.log", low=low); self.engine.message.connect(self._engine)
@@ -1005,7 +1005,7 @@ class App(QObject):
         if self.job and self.engine: self.job["stage"] = "cancelling"; self.engine.send(cmd="cancel", id=self.job["id"]); self.jobChanged.emit()
 
     STAGES = dict(starting="Loading model...", looking="Finding the start of this scene...", faces="Looking for faces...", upscaling="Upscaling...",
-                  optimizing="Optimizing for this hardware...", versions="Making the versions...", upright="Fixing faces...", cancelling="Canceling...")
+                  optimizing="Optimizing for your hardware...", versions="Making the versions...", upright="Fixing faces...", cancelling="Canceling...")
 
     def _job(self):
         j = self.job

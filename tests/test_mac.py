@@ -18,7 +18,7 @@ import upscaler_gui as G, app as A, platform_mac as PM, AppKit
 from PySide6.QtCore import Qt
 ui, a, e, w = G.build(["x"]); a.build_timer.stop(); ok(not w.flags() & Qt.WindowType.FramelessWindowHint, "a title bar")
 got = []; a.open = got.append; ui.open("b.mp4"); ok(got == ["b.mp4"], "a video from the Dock opens")
-q = [o for o in w.contentItem().childItems() if o.property("title") == "Save this work?"][0]; q.setProperty("visible", True)
+q = [o for o in w.contentItem().childItems() if o.property("title") == "Save your work?"][0]; q.setProperty("visible", True)
 def wait(until, s=3):
     end = time.time() + s
     while not until() and time.time() < end: ui.processEvents(); time.sleep(.01)

@@ -114,7 +114,7 @@ class Engine:
         send("progress", id=self.id, stage=stage, done=done, total=total)
 
     def watch(self, stop):
-        """kernels being compiled show up as new files in their cache: that is 'Optimizing for this hardware'"""
+        """kernels being compiled show up as new files in their cache: that is 'Optimizing for your hardware'"""
         last = self.before; base, total = (0, KERNEL_FILES) if last < 300 else (last, MORE_FILES); total += SKIP_FILES * self.skip
         while not stop.wait(0.7):
             n = self.kernels()

@@ -59,8 +59,8 @@ def get_args():
     ap.add_argument("--mc-min-drift", type=float, default=0.25, help="--mc-lock auto: median camera shift per frame that turns MC on")
     ap.add_argument("--no-pose", action="store_true", help="no pose pass: faces from the face detector only")
     ap.add_argument("--no-face-blend", action="store_true", help="skip the built-in face blend (then run hybrid_facefix.py afterwards)")
-    ap.add_argument("--codec", choices=["x264", "av1"], default="x264", help="av1: SVT-AV1 preset 5 straight from the render (no slower: the "
-                    "encoder runs beside the GPU), a final file with no re-encode; x264: crf --crf, a near-lossless master")
+    ap.add_argument("--codec", choices=["x264", "x264-8", "av1"], default="x264", help="av1: SVT-AV1 preset 5 straight from the render (no slower: the "
+                    "encoder runs beside the GPU), a final file with no re-encode; x264: crf --crf, a near-lossless master; x264-8: the same with 8 bits, for players that can't do 10")
     ap.add_argument("--av1-crf", type=int, default=16, help="SVT-AV1 crf for --codec av1 (16: more texture kept than x265 medium crf 16, ~28%% smaller)")
     ap.add_argument("--resident", type=int, default=30, help="transformer blocks (of 30) that stay on the card; the others wait in normal "
                     "memory until their turn: same picture, about 0.15 GB less per block, up to about 30%% slower. -1: all wait and no CUDA graphs, the least memory, about 50%% slower")
@@ -415,7 +415,7 @@ def main():
     a = get_args(); a.input = str(Path(a.input).resolve()); a.external = a.external and str(Path(a.external).resolve())
     if a.span and a.external: sys.exit("--span is the stand-in for a missing --external file: use one of them")
     info = U.probe(a.input)
-    if a.codec == "av1": os.environ["RENDER_CODEC"], os.environ["SVT_CRF"] = "av1", str(a.av1_crf)   # read by R.Writer
+    if a.codec != "x264": os.environ["RENDER_CODEC"], os.environ["SVT_CRF"] = a.codec, str(a.av1_crf)   # read by R.Writer
     if a.worker:
         w = json.loads(Path(a.worker).read_text()); rt = R.Runtime(); a.face_dir = None if a.no_face_blend else Path(a.worker).parent
         ra = R.settings()

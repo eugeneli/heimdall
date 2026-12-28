@@ -72,13 +72,13 @@ class Full:
         self.H, self.FX, self.HF, self.HP, self.U = H, FX, HF, HP, U; m, S = self.spec, self.spec["settings"]
         if HF.CV not in sys.path: sys.path.append(HF.CV)
         HP.DIR = self.d; self.E.index_for(m["file"], self.d / "index.npy"); FX.LO, FX.HI = S["face_limit"]; self.src = m["file"]; self.info = U.probe(self.src)
-        if S["format"] == "av1": os.environ["RENDER_CODEC"], os.environ["SVT_CRF"] = "av1", str(S["crf"])
+        if S["format"] != "x264": os.environ["RENDER_CODEC"], os.environ["SVT_CRF"] = S["format"], str(S["crf"])
         extra = ["--seg", str(SEG), "--small-face", str(0 if S["small_faces"] == "ai" else FX.LO - 2), "--start", str(m.get("start", 0)),
                  "--frames", str(m.get("frames", 0))]
-        extra += ["--codec", "av1", "--av1-crf", str(S["crf"])] if S["format"] == "av1" else []
+        extra += ["--codec", S["format"]] + (["--av1-crf", str(S["crf"])] if S["format"] == "av1" else [])
         self.blend = S["small_faces"] != "ai"
         self.a = a = EN.pipeline_args(H, self.src, m["out"], m["size"], S, self.d / "x" / "jobs.json",
-                                      S["crf"] if S["format"] == "x264" else 14, extra)
+                                      S["crf"] if S["format"] != "av1" else 14, extra)
         notes = ["no_span"] if S["small_faces"] == "span" and not a.span else []
         a.no_face_blend = not self.blend and a.tilted == "off"
         if self.blend and not a.no_pose:
