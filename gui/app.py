@@ -186,7 +186,7 @@ CHOICES = {
     "match": [(1.0, "100%"), (0.85, "85%"), (0.5, "50%"), (0.0, "Off")],
     "deblock": [(True, "Light"), (False, "Off")],
 }
-BITS = {"x264": 0.30, "x264-8": 0.30, "av1": 0.20}            # per pixel at the best quality: twice what test clips needed
+BITS = {"x264": 0.30, "x264-8": 0.38, "av1": 0.20}            # per pixel at the best quality: twice what test clips needed
 CRF = {"x264": ([14, 16, 18, 20], 14), "x264-8": ([14, 16, 18, 20], 14), "av1": ([16, 20, 24, 28], 16)}
 # besides the sizes: what changes a preview's picture
 PREVIEW_KEYS = ("small_faces", "detail", "grain", "steady", "skip", "tilted", "face_limit", "match", "deblock")
