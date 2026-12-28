@@ -249,7 +249,7 @@ Window {
             Label { y: 12; height: 42; verticalAlignment: Text.AlignVCenter; text: fs.fx2.text; font.pixelSize: 15; elide: Text.ElideRight; width: Math.max(0, Math.min(implicitWidth, parent.width - fsr.width - 16)) }
             Row {
                 id: fsr; y: 12; height: 42; spacing: 8; anchors.right: parent.right
-                Btn { visible: fs.fx2.state === "ready"; text: "Apply"; primary: true; implicitHeight: 36; active: !root.job.busy; hint: "Updates only the changed parts. You can undo after."; anchors.verticalCenter: parent.verticalCenter; onClicked: Fixer.apply() }
+                Btn { visible: fs.fx2.state === "ready"; text: "Apply"; primary: true; implicitHeight: 36; active: !root.job.busy; hint: "Updates only the changed parts. Can be undone after."; anchors.verticalCenter: parent.verticalCenter; onClicked: Fixer.apply() }
                 Btn { visible: fs.fx2.state === "running"; text: "Cancel"; anchors.verticalCenter: parent.verticalCenter; onClicked: Fixer.stopApply() }
                 Btn { visible: fs.fx2.state === "review"; text: "Undo"; hint: "Back to the earlier video"; anchors.verticalCenter: parent.verticalCenter; onClicked: Fixer.undoApply() }
                 Btn { visible: fs.fx2.state === "review"; text: "Keep"; primary: true; implicitHeight: 36; hint: "Replaces the earlier video"; anchors.verticalCenter: parent.verticalCenter; onClicked: Fixer.keep() }
@@ -280,7 +280,7 @@ Window {
                 Btn { visible: root.going; icon: Render.awake ? "eye" : "eye_off"; on: Render.awake; readonly property string machine: Qt.platform.os === "osx" ? "Mac" : "PC"; hint: Render.awake ? "Keeps the " + machine + " awake until the render is done" : "The " + machine + " may sleep, which pauses the render"; anchors.verticalCenter: parent.verticalCenter; onClicked: Render.setAwake(!Render.awake) }
                 Btn { visible: root.going; icon: "live"; on: root.rd.liveOn; hint: root.rd.liveOn ? "Live preview: on" : "Live preview: off"; anchors.verticalCenter: parent.verticalCenter; onClicked: Render.setLive(!root.rd.liveOn) }
                 Btn { visible: root.rd.state === "running"; icon: App.marked ? "check" : "flag"; hint: App.marked ? "Marked to check later" : "Mark to check later (M)"; anchors.verticalCenter: parent.verticalCenter; onClicked: App.markSpot() }
-                Btn { visible: root.going; text: "Pause"; primary: true; active: root.rd.state !== "pausing"; hint: "Frees the GPU. You can resume later, even after a restart."; anchors.verticalCenter: parent.verticalCenter; onClicked: Render.pause() }
+                Btn { visible: root.going; text: "Pause"; primary: true; active: root.rd.state !== "pausing"; hint: "Frees the GPU. The render can be resumed later, even after a restart."; anchors.verticalCenter: parent.verticalCenter; onClicked: Render.pause() }
                 LimitValue { visible: root.rd.state === "paused" && !strip.sure && ok; anchors.verticalCenter: parent.verticalCenter }      // (a render that ran out of memory asks for it)
                 Btn { visible: root.rd.state === "paused" && !strip.sure; text: "Cancel render"; active: !root.job.busy; anchors.verticalCenter: parent.verticalCenter; onClicked: strip.sure = true }
                 Label { visible: root.rd.state === "paused" && strip.sure; text: "Delete finished part?"; font.pixelSize: 15; anchors.verticalCenter: parent.verticalCenter }
@@ -347,8 +347,8 @@ Window {
 
     // ------------------------------------------------------------ closing with work on a video
     Ask {
-        id: saving; property string what; title: "Save your work?"
-        text: what + (Fixer.strip.state === "ready" ? " " + Fixer.strip.text + "." : "") + "\nThis won't delete your original or finished videos."
+        id: saving; property string what; title: "Save this work?"
+        text: what + (Fixer.strip.state === "ready" ? " " + Fixer.strip.text + "." : "") + "\nThis won't delete the original or finished videos."
         Btn { text: "Cancel"; quiet: true; onClicked: saving.visible = false }
         Btn { text: "Delete work"; onClicked: { root.quitting = root.deleting = true; root.close() } }
         Btn { id: saveBtn; text: "Save"; primary: true; onClicked: { root.quitting = true; root.close() } }

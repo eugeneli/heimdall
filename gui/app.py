@@ -169,7 +169,7 @@ HELP = {
     "format": ("Video format", "10-bit H.264 plays on most computers, but not on every TV or phone. AV1 makes smaller files, but older devices may not play it."),
     "deinterlace": ("Deinterlacing", "For interlaced video. Full motion is the smoothest, but it doubles the render time."),
     "crf": ("File quality", "Lower numbers keep more detail and make bigger files."),
-    "tilted": ("Tilted faces", "The model handles upright faces better, so tilted ones are turned upright for it and then turned back."),
+    "tilted": ("Tilted faces", "Improves faces that are tilted or sideways."),
     "face_limit": ("Face size limit", "Faces shorter than this in the original use the Small faces setting. In between, the two are blended."),
     "match": ("Match colors", "Keeps brightness and color close to the original. Without it, dark areas get darker."),
     "deblock": ("Reduce blocks", "Softens the square blocks that heavy compression leaves in old files."),
@@ -320,7 +320,7 @@ class App(QObject):
         except Exception as e:
             why = "it's damaged or not a video" if type(e).__name__ == "InvalidDataError" else getattr(e, "strerror", None) or e       # (without FFmpeg's number and the whole path)
             self.notice("open", f"{Path(path).name} can't be opened: {why}."); return
-        if self.fixer.p: self.notice("engine", "Fixes are being applied. Wait for that before you open another video."); return
+        if self.fixer.p: self.notice("engine", "Fixes are being applied. Wait for that before opening another video."); return
         if self.fixer.swapping: self.notice("engine", "The video is being replaced. Try again in a moment."); return
         self.close_video(); self.notices.clear()
         self.path, self.src, self.mode, self.info, self.dir = path, src, mode, info, d
@@ -448,7 +448,7 @@ class App(QObject):
                 self.prefs["last_video"] = self.path; self.project["position"] = self.player.target
                 write_json(self.dir / "project.json", self.project)
             write_json(DATA / "app.json", self.prefs)
-        except OSError as e: self.notice("save", f"Your work can't be saved ({e.strerror}). Check the free space on {DATA.drive or 'the disk'}.")
+        except OSError as e: self.notice("save", f"The project can't be saved ({e.strerror}). Check the free space on {DATA.drive or 'the disk'}.")
         else:
             if "save" in self.notices: self.dismiss("save")
 
@@ -482,7 +482,7 @@ class App(QObject):
                     def again(p=self.path):
                         if self.path != p or self.src != p: return
                         fps = 2 * float(Fraction(self.kind["grid"]["fps"]) if self.kind.get("fill") else self.info["fps"])
-                        self._again(f"Interlaced video: deinterlaced to {fps:.4g} fps. You can change this in the settings.")
+                        self._again(f"Interlaced video: deinterlaced to {fps:.4g} fps. Change it in the settings.")
                     QTimer.singleShot(0, again)
             if own == "off" and x > .5: self.notice("interlaced", "Interlaced video: moving edges will look like combs. Turn on Deinterlacing in the settings.")
             elif .2 < x <= .5 and not own:
@@ -531,7 +531,7 @@ class App(QObject):
             for f in sorted(M):
                 if out and out[-1][2] == "Missed face" and f - out[-1][1] < 100: out[-1] = (out[-1][0], f + 1, "Missed face")
                 else: out.append((f, f + 1, "Missed face"))
-        out += [(f, f + 1, "Marked by you") for f in self.project.get("to_fix", [])]; gap = float(self.info["fps"]); S2 = []
+        out += [(f, f + 1, "Marked") for f in self.project.get("to_fix", [])]; gap = float(self.info["fps"]); S2 = []
         for lo, b, kind in sorted(out):
             if S2 and lo <= S2[-1]["hi"] + gap: S2[-1]["hi"] = max(S2[-1]["hi"], b); S2[-1]["kinds"] += [kind] if kind not in S2[-1]["kinds"] else []
             else: S2.append(dict(lo=lo, hi=b, kinds=[kind]))
@@ -840,7 +840,7 @@ class App(QObject):
                 if b["own"]: self.unload()
             else: self._build()
 
-    buildText = Property(str, lambda s: "" if not s.build else "Optimizing for your hardware in the background..." + (f" {s.build['part']:.0%}" if s.build["part"] >= 0 else ""), notify=buildChanged)
+    buildText = Property(str, lambda s: "" if not s.build else "Optimizing for this hardware in the background..." + (f" {s.build['part']:.0%}" if s.build["part"] >= 0 else ""), notify=buildChanged)
 
     def _start_engine(self, low=False):
         self.engine = Process([ROOT / "gui" / "engine.py", DATA], DATA / "engine.log", low=low); self.engine.message.connect(self._engine)
@@ -1005,7 +1005,7 @@ class App(QObject):
         if self.job and self.engine: self.job["stage"] = "cancelling"; self.engine.send(cmd="cancel", id=self.job["id"]); self.jobChanged.emit()
 
     STAGES = dict(starting="Loading model...", looking="Finding the start of this scene...", faces="Looking for faces...", upscaling="Upscaling...",
-                  optimizing="Optimizing for your hardware...", versions="Making the versions...", upright="Fixing faces...", cancelling="Canceling...")
+                  optimizing="Optimizing for this hardware...", versions="Making the versions...", upright="Fixing faces...", cancelling="Canceling...")
 
     def _job(self):
         j = self.job

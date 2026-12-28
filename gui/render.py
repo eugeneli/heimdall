@@ -344,7 +344,7 @@ class Render(QObject):
         elif s == "done": text = f"Finished: {Path(self.spec()['out']).name}"
         elif stage == "upscaling":
             opt = st.get("opt")
-            text = f"Optimizing for your hardware... {opt[0] / opt[1]:.0%}" if opt else "" if fps or self.spec().get("tested") else "Testing this size..."
+            text = f"Optimizing for this hardware... {opt[0] / opt[1]:.0%}" if opt else "" if fps or self.spec().get("tested") else "Testing this size..."
             if fps: left = S.time_text(max(0, total - done - st.get("waiting", 0)) / fps, st.get("fresh", 0) < 500) + " left"
             elif not text:
                 left = S.time_text((total - done) * a.speed(self.spec()["size"], self.spec()["settings"].get("skip") == "on")[0] / 1000,
