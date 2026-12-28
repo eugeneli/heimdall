@@ -1,5 +1,8 @@
 # <img src="gui/icons/heimdall.png" width="40" alt=""> Heimdall
 
+<img width="1480" height="900" alt="1_start" src="https://github.com/user-attachments/assets/528898f9-c492-4708-bb54-8810fa53ecb7" />
+
+
 Heimdall is a local AI video upscaler built for low-res footage.
 
 It brings 480p/576p up to ~1080p+ on your GPU using [ReCaVSR](https://github.com/kopperx/ReCaVSR) with a desktop app built around keeping faces, detail, and motion accurate
@@ -35,10 +38,9 @@ https://github.com/user-attachments/assets/3286b874-ec0e-4804-bd63-94baab2615a1
 
 ## Screenshots
 
-<img width="1480" height="900" alt="1_main" src="https://github.com/user-attachments/assets/7d4b9ceb-be6c-43ff-bc9b-d6ddf0b3e713" />
-<img width="1480" height="900" alt="2_settings" src="https://github.com/user-attachments/assets/3e1f8ef6-568c-4304-a0b9-f7bdd12c7c5f" />
-<img width="1480" height="900" alt="3_fix" src="https://github.com/user-attachments/assets/f0ea5c0a-881f-41a4-9790-dc0f355b89b0" />
-<img width="1480" height="900" alt="4_render" src="https://github.com/user-attachments/assets/fdf10f2a-8b56-4807-9f3b-7de4a3a50d37" />
+<img width="1480" height="900" alt="3_settings" src="https://github.com/user-attachments/assets/b4ced343-c05d-48de-82a2-8ec42efcdb36" />
+<img width="1480" height="900" alt="4_fix" src="https://github.com/user-attachments/assets/5cbbc255-0e11-4a60-9663-20ae8091ffb1" />
+<img width="1480" height="900" alt="5_render" src="https://github.com/user-attachments/assets/d1c5733f-fd05-4daa-8a9e-974a22925c2b" />
 
 ## Usage
 
@@ -75,6 +77,7 @@ You can also adjust the **Memory limit** there. It defaults to a safe cap for yo
 | 1408×1056 | 4:3 SD video (suggested size) | ~16 fps | ~2 fps |
 | 1472×832 | Widescreen video, below the suggested size | ~25 fps | ~3 fps |
 | **2-hour movie** | | **about 2–3.5 hours** | **about 15–30 hours** |
+| **Usage while rendering** | | ~97% GPU | ~95% GPU and ~95% Neural Engine |
 
 ### Mac Only:
 
