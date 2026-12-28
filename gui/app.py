@@ -867,12 +867,28 @@ class App(QObject):
 
     def live(self, p):
         """not passed over for the rendered video, while that is there"""
-        if p.get("fix") and any(x["id"] == p["fix"] and x["undo"] for x in self.fixer.fixes): return False
-        if not p.get("hidden"): return True
+        return not self._undone(p) and not (p.get("hidden") and self._rendered(p))
+
+    def _undone(self, p): return bool(p.get("fix")) and any(x["id"] == p["fix"] and x["undo"] for x in self.fixer.fixes)
+
+    def _rendered(self, p):
+        """is every frame of this preview in a finished part?"""
         end = p["lo"]                                                          # (a render that was paused has several parts in a row)
         for q in sorted(self.render.older + self.render.parts, key=lambda q: q["lo"]):
             if q["lo"] <= end: end = max(end, q["hi"])
-        return end < p["hi"]
+        return end >= p["hi"]
+
+    def _passed(self, f):
+        """what is passed over for the rendered video at frame f: the previews there and, where one is in that video already, what lies under it"""
+        L = [q for q in self._covering(f) if self.own(q)]; inside = {x["preview"]: x["pick"] for x in self.fixer.fixes if x.get("preview") and not x["undo"]}
+        return L + [p for q in L if q["file"] in inside and inside[q["file"]] == q.get("pick", 0) for p in self.project["previews"]
+                    if p.get("pick", 0) < q.get("pick", 0) and p["lo"] < q["hi"] and p["hi"] > q["lo"]]
+
+    def _versions(self, f):
+        """what can be switched to at frame f. The rendered video only once it has every frame of the previews it would replace"""
+        s = self._shown(f); L = [p for p in self._covering(f) if p is s or not self._undone(p)]
+        if s and self.own(s) and not all(self._rendered(p) or self._undone(p) for p in self._passed(f)): L = [p for p in L if self.own(p)]
+        return L
 
     def next_pick(self): n = self.project["picks"] = self.project.get("picks", 0) + 1; return n
 
@@ -892,22 +908,17 @@ class App(QObject):
         if self.info: self._find_spots(); self._flip_was = self._flip(); self.previewsChanged.emit(); self.player.refresh()
 
     def _pick(self, name):
-        L = self._covering(self.player.target); p = next((p for p in self.project["previews"] if p["file"] == name), None)
+        p = next((p for p in self.project["previews"] if p["file"] == name), None)
         if p: p["pick"] = self.next_pick(); p.pop("hidden", None)
         else:
             self.project["picked"] = name
-            inside = {x["preview"]: x["pick"] for x in self.fixer.fixes if x.get("preview") and not x["undo"]}
-            for q in [q for q in L if name and self.own(q)]:
-                q["hidden"] = True
-                if inside.get(q["file"]) != q.get("pick"): continue
-                for p in self.project["previews"]:                             # it is in the picture that is shown now, and so is what lies under it
-                    if p.get("pick", 0) < q["pick"] and p["lo"] < q["hi"] and p["hi"] > q["lo"]: p["hidden"] = True
+            for q in self._passed(self.player.target) if name else []: q["hidden"] = True
         self.save_timer.start(); self._flip_was = self._flip(); self.previewsChanged.emit()
 
     def _flip(self):
         p = self._shown(self.player.target) if self.info else None
         if p is None: return dict(count=0, pos=0, text="", own=False)
-        L = self._covering(self.player.target); return dict(count=len(L), pos=L.index(p) + 1, text=p["label"], own=self.own(p) and not p.get("fix"))
+        L = self._versions(self.player.target); return dict(count=len(L), pos=L.index(p) + 1, text=p["label"], own=self.own(p) and not p.get("fix"))
 
     def _marks(self):
         out = []
@@ -921,7 +932,7 @@ class App(QObject):
 
     @Slot(int)
     def flip(self, step):
-        L, s = self._covering(self.player.target), self._flip()
+        L, s = self._versions(self.player.target), self._flip()
         if len(L) < 2: return
         self._pick(L[(s["pos"] - 1 + step) % len(L)]["file"])
         if self.player.playing: self.player._restart(self.player.target)

@@ -548,6 +548,9 @@ class Fixer(QObject):
 
     def take_previews(self, asked, lo, hi, started=False):
         """the list of fixes gets the previews of today; started: the video may have earlier ones in it, which then have to come out"""
+        if started:
+            for p in self.app.project["previews"]:                             # what is on screen now stays there, also when this render gets to its end
+                if self.app.live(p): p.pop("hidden", None)
         L = self.edits(asked, lo, hi)
         for x in [x for x in self.fixes if x.get("preview")]:
             p = next((p for p in L if p["file"] == x["preview"] and p.get("pick", 0) == x["pick"]), None)

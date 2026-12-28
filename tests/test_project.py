@@ -1,6 +1,6 @@
 """The work on a video must survive accidents: a failed file check, a damaged project file, another video opened too soon, a pause.
 A hidden window, no GPU work, a few seconds:  python -I -X utf8 tests/test_project.py"""
-import os, sys, tempfile, time
+import json, os, sys, tempfile, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]; sys.dont_write_bytecode = True; t = tempfile.mkdtemp()
@@ -215,6 +215,20 @@ r.parts = [dict(file=str(one), lo=0, hi=120, first=0, fps=[30, 1], label="", ask
 ok(low.get("hidden") and top.get("hidden") and a._shown(55) is r.parts[0], "nothing older comes up")
 r.parts = [dict(r.parts[0], hi=60), dict(r.parts[0], file=str(one) + "2", lo=60)]; ok(a._shown(55) is r.parts[0] and a._shown(65) is r.parts[1], "the same over two parts in a row")
 r.parts[1]["lo"] = 61; ok(a._shown(55) is top, "but not over a gap")
+# the rendered video is no version to switch to until it has the whole preview, and a click there does nothing, also not later
+def seen(k=0):
+    if k: a.flip(k)
+    s = a._shown(a.player.target); return (s["file"][8:12] if a.own(s) else "video", a._flip()["count"])
+base = r.parts[0]; part = lambda lo, hi: dict(base, file=str(one) + str(lo), lo=lo, hi=hi)
+P["previews"] = []; low, top = new(31, 40, S2), new(32, 50, S2); r.parts = [part(0, 60)]; a.player.goto(45); before = json.dumps(P)
+ok([seen(), seen(1), seen(-1)] == [("0031", 1)] * 3 and json.dumps(P) == before and a._flip()["text"] == low["label"], "one version left")
+a.player.goto(55); ok([seen(), seen(1), seen(1), seen(-1)] == [("0032", 2), ("0031", 2), ("0032", 2), ("0031", 2)], "two previews can still be switched")
+a.player.goto(45); r.parts.append(part(60, 90)); ok(seen() == ("0031", 2) and not any(p.get("hidden") for p in P["previews"]), "the video is back, and nothing switched by itself")
+ok([seen(1), seen(1), seen(-1)] == [("video", 2), ("0031", 2), ("video", 2)], "and can be switched to")
+r.parts = []; F.begin_render(S1, 0, 120); r.parts = [part(0, 120)]; ok(seen() == ("0031", 2), "a click for a render that is gone doesn't count for the next one")
+P["previews"] = []; low, top = new(33, 50, S2), new(34, 40, S2); F.begin_render(S1, 0, 120); r.parts = [part(0, 75)]; ok(seen(1) == ("0034", 1), "what lies under it has to be finished too")
+r.parts = [part(0, 80)]; ok(seen(1) == ("video", 2) and a._shown(75) is r.parts[0], "now it is")
+P["previews"] = []; p = new(35, 40, S1); p["fix"] = "fix_0035"; P["fixes"] = [dict(id="fix_0035", lo=40, hi=70, version="span", undo=True, applied=False)]; ok(seen() == ("video", 1), "a fix that was taken back")
 r.state, r.parts = "", []; P.update(fixes=[], previews=[]); P.pop("render")
 # a fix made on a preview with other settings brings that picture along; what is on top goes in last
 def fixed(k, lo, asked, **kw):
