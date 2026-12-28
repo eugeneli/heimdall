@@ -73,12 +73,12 @@ class Fixer:
 
 
 A.GpuMark, C.prepare_lq, H.Reader, R.Writer, R.Post, H.Fixer = Mark, lq, Reader, Writer, Post, Fixer; M.engine = lambda rt, size: Engine(); MP.tone = lambda x, u, *q: x; MP.forget = lambda: None
-R.Store.src_hr_u8 = lambda s, a, b: torch.stack([s.lr[i].permute(2, 0, 1) for i in range(a, b)]); M.cuda = NS(empty_cache=lambda: None, reset_peak_memory_stats=lambda: None, note=lambda: 0)
+R.Store.src_hr_u8 = lambda s, a, b: torch.stack([s.lr[i].permute(2, 0, 1) for i in range(a, b)]); M.cuda = NS(empty_cache=lambda: None, reset_peak_memory_stats=lambda: None, note=lambda: STAT.update(waiting=max(STAT["waiting"], STAT["rt"].waiting)) or 0)
 U.packets, H.say = lambda p: NP[0], lambda *a: None
 
 
 def render(P, cuts=(), kept=None, resident=30, size="4x4"):
-    a, b = P[0][0], P[-1][1]; NP[0] = b - a; STAT.update(held=0, model=0); rt = NS(device="cpu", F=torch.nn.functional, lw=None, FC=NS(options={}), lanczos=lambda x, y: torch.eye(4), check=lambda: None, kept=kept)
+    a, b = P[0][0], P[-1][1]; NP[0] = b - a; rt = NS(device="cpu", F=torch.nn.functional, lw=None, FC=NS(options={}), lanczos=lambda x, y: torch.eye(4), check=lambda: None, kept=kept); STAT.update(held=0, model=0, waiting=0, rt=rt)
     q = NS(resident=resident, mid_win="off", keep_anchor=False, engine_wh=size, out_wh=None, no_deblock=True, input="x", keep_detail="off", preset="", crf=0, face_dir=None, grain="off", mc_lock="off",
            tilted="off", tone_anchor=0, external=None, span=False, skip_frames=False, worker="x"); o = D / "o.mp4"; Path(str(o) + ".part.mp4").write_bytes(b""); E = []
 
@@ -103,6 +103,7 @@ for k in range(12):
     ns = [rnd.choice([30, 60, 96, 150, 245, 341]) for _ in range(rnd.randint(1, 8))]; P = cut(ns, [rnd.choice("RRT") for _ in ns]); c = [p[0] for p in P[1:] if rnd.random() < .5]
     ok(render(P, c) == render(P, c, resident=-1), "one piece at a time gives the same")
 render(cut([245] * 8, "RTTTTTTR")); ok(STAT["held"] < 900, f"{STAT['held']} source frames held through a long stretch without the model")
+render(cut([245, 200, 110, 60, 200], "TTRRR")); ok(STAT["waiting"] < 300, f"{STAT['waiting']} finished frames wait for such a stretch")
 
 # ---- previews
 for one in (30, -1):

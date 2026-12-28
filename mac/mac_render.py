@@ -199,7 +199,8 @@ def _render(rt, a, info, ra, info_scan, plan, A, B, out, stats):
         try:
             for i, k, rgb in run or ():
                 ahead.setdefault(i, {})[k] = rgb; rt.waiting += 1; cuda.note()
-                advance(1 + (i == cur or len(ahead.get(cur, ())) > 8))        # not all at once: the transformer needs the GPU too
+                many = rt.waiting > 64 and P[cur][3] == "T"                   # a long stretch without the model: what comes after it would fill the memory
+                advance(8 if many else 1 + (i == cur or len(ahead.get(cur, ())) > 8))      # not all at once: the transformer needs the GPU too
         finally:
             if eng: run.close(); torch.mps.synchronize(); eng.release(keep_kv=False)
         advance(1 << 60); assert cur == len(P) and not tail and not ahead; ps = post.finish()
