@@ -72,7 +72,7 @@ class Render(QObject):
     def begin(self, out):
         a = self.app; out = Path(out)
         if out.suffix.lower() != ".mp4": out = out.with_name(out.name + ".mp4")
-        if out.resolve() == Path(a.path).resolve() or out.exists(): a.notice("engine", "That file exists already. Choose another name."); return
+        if out.resolve() == Path(a.path).resolve() or out.exists(): a.notice("engine", "That file already exists. Choose another name."); return
         from app import PREVIEW_KEYS; st = {k: a.value(k) for k in ("output", *PREVIEW_KEYS, "format", "crf")}
         need = a.file_gb()
         same = os.path.splitdrive(self.dir)[0].lower() == os.path.splitdrive(out.resolve())[0].lower()      # the parts, then the finished video next to them
@@ -223,7 +223,7 @@ class Render(QObject):
                     elif e != "paused" and was != "pausing": a.notice("engine", "The render stopped. Resume to continue.")
                 a.settingsChanged.emit()
             elif self.state == "pausing" and time.time() - self.asked > 40 and self.p: self.p.close(now=True)
-            for k, t in dict(no_span="SPAN model missing: small faces are only enlarged.", no_pose="The model that finds hidden faces is missing, so some small faces may be missed.", no_neural=NO_NEURAL).items():
+            for k, t in dict(no_span="The SPAN model is missing, so small faces are only enlarged.", no_pose="The model that finds hidden faces is missing, so some small faces may be missed.", no_neural=NO_NEURAL).items():
                 if k in self.st.get("notes", ()) and k not in (L := self.spec().setdefault("notes", [])): L.append(k); a.notice(k, t)
         self._look(self.hold != (self.st.get("stage") == "fixing" and self.busy())); self._want()
         if not self.busy(): self.poll.stop()
@@ -328,7 +328,7 @@ class Render(QObject):
 
     # ============================================================ for the window
     STAGES = dict(starting="Loading model...", scanning="Getting ready...", heads="Looking for missed faces...",
-                  faces="Looking for faces...", fixing="Putting the fixes in...", joining="Putting the video together...",
+                  faces="Looking for faces...", fixing="Applying fixes...", joining="Putting the video together...",
                   catching_up="Picking up where it stopped...")
 
     def _info(self):

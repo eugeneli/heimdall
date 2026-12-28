@@ -121,7 +121,7 @@ def card_status(card, total_gb):
     """(kind, sentence): ok | untested | too_small | none"""
     if not card: return "none", "No NVIDIA GPU was found."
     if default_limit(card, total_gb) < LOAD_GB:
-        return "too_small", f"This GPU has {total_gb:.0f} GB of memory, which is not enough to fit the model."
+        return "too_small", f"This GPU has {total_gb:.0f} GB of memory, which isn't enough for the model."
     if not is_series_50(card): return "untested", f"{model_name(card)} is untested. It may be slow or not work."
     if int(model_name(card)[4:8]) < 5070: return "untested", f"{model_name(card)} should work, but nobody has tested it yet."
     return "ok", ""
@@ -149,12 +149,12 @@ def suggest(sw, sh, limit, learned=(), skip=False):
 def too_large(sw, sh, limit, skip=False, top=0.0):
     """None, or the sentence for a video of which not even the original size fits. top: how far the limit can be raised"""
     if suggest(sw, sh, limit, (), skip): return None
-    if skip and suggest(sw, sh, limit): return "This video needs too much GPU memory with Skip frames on. Turn it off in Settings."
+    if skip and suggest(sw, sh, limit): return "This video needs too much GPU memory with Skip frames on. Turn it off."
     S = shapes(sw, sh, 1, MAX_LISTED_SCALE)
     if not S: return f"This video is too large for the model: {sw}x{sh}."
     if fits(*S[0], top, (sw, sh)):
         off = skip and not fits(*S[0], top, (sw, sh), True); gb = math.ceil(least_gb(*S[0], (sw, sh), skip and not off) * 10 - 1e-6) / 10
-        return f"This video needs a memory limit of at least {gb:.1f} GB. Raise it in Settings" + (" and turn off Skip frames." if off else ".")
+        return f"This video needs a memory limit of at least {gb:.1f} GB. Raise it under More" + (" and turn off Skip frames." if off else ".")
     need = card_needed(*S[0], (sw, sh), skip)
     return f"This video is too large for the model on this GPU: {sw}x{sh} needs " + (f"a GPU with about {need} GB." if need
                                                                                      else "more memory than any GPU has.")

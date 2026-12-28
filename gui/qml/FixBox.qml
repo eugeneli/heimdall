@@ -30,7 +30,7 @@ Item {
         color: "transparent"; border.width: 2; border.color: Theme.accent
         Repeater {
             model: o.st === "draw" ? 4 : 0
-            Rectangle { width: 9; height: 9; radius: 2; color: Theme.accent; x: index % 2 ? parent.width - 5 : -4; y: index > 1 ? parent.height - 5 : -4 }
+            Rectangle { width: 12; height: 12; radius: 6; color: Theme.accent; x: index % 2 ? parent.width - 7 : -5; y: index > 1 ? parent.height - 7 : -5 }
         }
     }
     MouseArea {
@@ -38,7 +38,7 @@ Item {
         property string over: "new"
         cursorShape: over === "move" ? Qt.SizeAllCursor : over === "l" || over === "r" ? Qt.SizeHorCursor : over === "t" || over === "b" ? Qt.SizeVerCursor : over === "lt" || over === "rb" ? Qt.SizeFDiagCursor : over === "rt" || over === "lb" ? Qt.SizeBDiagCursor : Qt.CrossCursor
         onWheel: e => e.accepted = false                                     // zooms the picture below
-        onPressed: e => { Player.pause(); root.contentItem.forceActiveFocus(); o.px = o.vx(e.x); o.py = o.vy(e.y); o.from = o.shown; const h = o.hit(e.x, e.y); o.now = h === "new" ? Qt.rect(o.px, o.py, 0, 0) : o.shown; o.mode = h }
+        onPressed: e => { Player.pause(); root.noFocus(); o.px = o.vx(e.x); o.py = o.vy(e.y); o.from = o.shown; const h = o.hit(e.x, e.y); o.now = h === "new" ? Qt.rect(o.px, o.py, 0, 0) : o.shown; o.mode = h }
         onPositionChanged: e => {
             if (!pressed) { over = o.hit(e.x, e.y); return }
             const c = v => Math.max(0, Math.min(1, v)), x = c(o.vx(e.x)), y = c(o.vy(e.y)), f = o.from, dx = o.vx(e.x) - o.px, dy = o.vy(e.y) - o.py

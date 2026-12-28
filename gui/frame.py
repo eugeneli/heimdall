@@ -4,7 +4,7 @@ own area is taken away (WM_NCCALCSIZE), and the header tells Windows where the w
 import ctypes, ctypes.wintypes as W
 from PySide6.QtCore import QAbstractNativeEventFilter, QPointF
 
-HEAD = 56                                         # the header's height (Main.qml)
+HEAD = 48                                         # the header's height (Main.qml)
 NCCALCSIZE, NCHITTEST = 0x83, 0x84
 CLIENT, CAPTION, LEFT, RIGHT, TOP, TOPLEFT, TOPRIGHT, BOTTOM, BOTTOMLEFT, BOTTOMRIGHT = 1, 2, 10, 11, 12, 13, 14, 15, 16, 17
 U, DWM = ctypes.windll.user32, ctypes.windll.dwmapi

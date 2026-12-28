@@ -55,7 +55,7 @@ ok(not x.hasError() and a.player.target == 30, "jump"); a.player.goto(0)
 
 # [ and ]: exactly the frame on screen, however short the video is, and the other end stays
 def items(o): return [o] + [x for k in o.childItems() for x in items(k)]
-def bars(): return sorted((o for o in items(w.contentItem()) if o.property("color") and o.property("color").name(o.property("color").NameFormat.HexArgb) == "#b8151516"), key=lambda o: o.x())
+def bars(): return sorted((o for o in items(w.contentItem()) if o.property("color") and o.property("color").name(o.property("color").NameFormat.HexArgb) == "#c80b0b0d"), key=lambda o: o.x())
 keep = a.info, a.project; tl = [o for o in items(w.contentItem()) if o.metaObject().indexOfProperty("hoverX") >= 0][0]
 for n in (60, 36000):
     a.info, a.project, got = dict(keep[0], frames=n), dict(keep[1]), []
@@ -67,6 +67,54 @@ for n in (60, 36000):
 for lo, hi, text, name in ((61, 62, "0:02.03 to 0:02.06", " 0.02.03-0.02.06"), (1799, 1800, "0:59.96 to 1:00.00", " 0.59.96-1.00.00"), (60, 360, "0:02 to 0:12", " 0.02-0.12"), (0, 36000, "", "")):
     a.project["part"] = [lo, hi]; ok((a._part_info()["text"], a.part_name()) == (text, name), (a._part_info()["text"], a.part_name()))
 a.info, a.project = keep; del a._settings_moved; a.changed.emit(); a.settingsChanged.emit()
+
+# the brackets on the timeline can be dragged, but not past each other
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtTest import QTest
+def drag(side, f):
+    g = next(o for o in items(tl) if o.property("side") == side); y = 20; B = Qt.MouseButton.LeftButton; N = Qt.KeyboardModifier.NoModifier
+    at = lambda x: tl.mapToScene(QPointF(x, y)).toPoint(); QTest.mousePress(w, B, N, at(g.x() + 5)); QTest.mouseMove(w, at(g.x() + 9)); QTest.mouseMove(w, at(f / (a.info["frames"] - 1) * tl.width())); QTest.mouseRelease(w, B, N, at(f / (a.info["frames"] - 1) * tl.width())); wait(lambda: False, .1)
+    return a.part()
+a.player.goto(20); a.setPart(-1); a.player.goto(40); a.setPart(1); wait(lambda: False, .1)
+got = [drag(-1, 10), drag(1, 30), drag(1, 3), drag(1, 50), drag(-1, 55)]; ok(got == [(10, 41), (10, 31), (10, 11), (10, 51), (50, 51)], got)
+a.setPart(0); a.player.goto(0)
+
+# the sizes go from small to large; what is in force stays the suggested one, and a picked one is the one that was clicked
+for key in ("ai_size", "output"):
+    L = a.options(key); ok([x[0] for x in L] == sorted(x[0] for x in L) and sum("suggested" in x[1] for x in L) == 1, L)
+    s_ = a.setting(key); ok(a.value(key) == L[s_["index"]][0] and "suggested" in s_["text"] and not s_["changed"], s_)
+    i = next(i for i, x in enumerate(L) if x[2] and "suggested" not in x[1]); a.choose(key, i); ok(a.value(key) == L[i][0] and a.setting(key)["changed"], (key, L[i])); a.resetSettings()
+
+# a setting picked with the mouse: the closed pop-up no longer listens to the keyboard
+v = next(o for o in items(w.contentItem()) if o.property("key") == "detail"); mid = lambda o: o.mapToScene(QPointF(o.width() / 2, o.height() / 2)).toPoint()
+click = lambda o: (QTest.mouseClick(w, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, mid(o)), wait(lambda: False, .15))
+click(v); rows = [o for o in items(w.contentItem()) if o.metaObject().className().startswith("QQuickMouseArea") and o.isVisible() and o.height() == 34 and o.width() > 200]
+ok(w.property("menuOwner") is not None and len(rows) == 4, ("pop-up", len(rows))); click(rows[1]); was = a.setting("detail")["text"]; ok(w.property("menuOwner") is None and was == a.setting("detail")["options"][1]["text"], was)
+for k in (Qt.Key.Key_Down, Qt.Key.Key_Down, Qt.Key.Key_Return): QTest.keyClick(w, k)
+ok(a.setting("detail")["text"] == was, ("changed unseen", was, a.setting("detail")["text"])); a.resetSettings()
+
+# a button or a setting that disappears lets go of the keyboard: Space plays again and doesn't press what can't be seen
+from PySide6.QtCore import qInstallMessageHandler
+from PySide6.QtQuick import QQuickItem
+named = lambda n: next(o for o in items(w.contentItem()) if n in (o.property("text"), o.property("label")) and o.property("isControl") and o.isVisible())
+R = a.render; R.state = "paused"; R.changed.emit(); wait(lambda: False, .1); pressed = []; real, R.resume = type(R).resume, lambda: pressed.append(1)
+for n in ("Resume", "Memory limit"):
+    R.state = "paused"; R.changed.emit(); wait(lambda: False, .1); named(n).forceActiveFocus(); ok(w.property("onControl"), ("reached with Tab", n))
+    R.state = ""; R.changed.emit(); wait(lambda: False, .1); QTest.keyClick(w, Qt.Key.Key_Space); ok(not w.property("onControl") and not pressed and w.property("menuOwner") is None and a.player._play, ("pressed unseen", n)); a.player.pause()
+del R.resume
+up = w.findChild(QQuickItem, "paneLeft"); named("Preview frame").forceActiveFocus(); QTest.mouseClick(w, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, mid(up)); ok(not w.property("onControl"), "a click on the picture lets go too")
+
+# the row with the volume settles: opened with a video that has sound, at any width, and after the fix tool
+loud = T / "loud.mp4"
+with av.open(str(one)) as c, av.open(str(loud), "w") as o:
+    v = o.add_stream_from_template(c.streams.video[0]); s_ = o.add_stream("aac", rate=48000)
+    for p in c.demux(video=0):
+        if p.dts is not None: p.stream = v; o.mux(p)
+    g = av.AudioFrame.from_ndarray(np.zeros((2, 1024), np.float32), format="fltp", layout="stereo"); g.sample_rate = 48000; g.pts = 0; o.mux(s_.encode(g)); o.mux(s_.encode(None))
+heard = []; old = qInstallMessageHandler(lambda k, c, x: heard.append(x)); a.open(str(loud)); ok(wait(lambda: a.scanned) and a.hasAudio, "sound")
+for x in (900, 1480, 940, 1100, 900):
+    w.resize(x, 700); a.setPart(-1 if x > 1000 else 0); a.fixer.start(); wait(lambda: False, .06); a.fixer.cancel(); wait(lambda: False, .06)
+a.setPart(0); w.resize(1200, 800); a.open(str(one)); wait(lambda: a.scanned); qInstallMessageHandler(old); ok(not [x for x in heard if "loop" in x], heard[:2])
 
 r = a.render; a.project["render"] = dict(id="1")
 r.state, r._read, r._learn = "running", lambda: dict(state="running", notes=["no_span", "no_pose"]), lambda: None; A_ = __import__("render")
@@ -133,6 +181,7 @@ ok(a.canPreview, "the next video is fine")
 from PySide6.QtQuick import QQuickItem
 drop = next(x for x in w.findChildren(QQuickItem) if x.metaObject().className().startswith("QQuickDropArea")); ok(drop.isEnabled(), "drop")
 a.project["to_fix"] = [5]; w.close(); wait(lambda: False, .3); ok(w.isVisible() and not drop.isEnabled(), "question")
+ok(len({round(named(n).mapToScene(QPointF(0, named(n).height() / 2)).y()) for n in ("Delete work", "Save")}) == 1, "its buttons are in line")
 # measurements that can't be saved don't cost the preview
 a.open(str(one)); wait(lambda: a.scanned); a.engine = type("E", (), dict(send=lambda s, **m: sent.append(m), close=lambda s, **k: None))()
 n = len(a.project["previews"]); (a.dir / "preview_0050.mp4").write_bytes(one.read_bytes())

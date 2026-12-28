@@ -1,5 +1,8 @@
 # <img src="gui/icons/heimdall.png" width="40" alt=""> Heimdall
 
+<img width="1480" height="900" alt="1_start" src="https://github.com/user-attachments/assets/528898f9-c492-4708-bb54-8810fa53ecb7" />
+
+
 Heimdall is a local AI video upscaler built for low-res footage.
 
 It brings 480p/576p up to ~1080p+ on your GPU using [ReCaVSR](https://github.com/kopperx/ReCaVSR) with a desktop app built around keeping faces, detail, and motion accurate
@@ -35,10 +38,9 @@ https://github.com/user-attachments/assets/3286b874-ec0e-4804-bd63-94baab2615a1
 
 ## Screenshots
 
-<img width="1480" height="900" alt="1_main" src="https://github.com/user-attachments/assets/7d4b9ceb-be6c-43ff-bc9b-d6ddf0b3e713" />
-<img width="1480" height="900" alt="2_settings" src="https://github.com/user-attachments/assets/3e1f8ef6-568c-4304-a0b9-f7bdd12c7c5f" />
-<img width="1480" height="900" alt="3_fix" src="https://github.com/user-attachments/assets/f0ea5c0a-881f-41a4-9790-dc0f355b89b0" />
-<img width="1480" height="900" alt="4_render" src="https://github.com/user-attachments/assets/fdf10f2a-8b56-4807-9f3b-7de4a3a50d37" />
+<img width="1480" height="900" alt="os_open" src="https://github.com/user-attachments/assets/20ef8a7b-9e6f-487d-9971-b8b1010d4801" />
+<img width="1480" height="900" alt="4_fix" src="https://github.com/user-attachments/assets/5cbbc255-0e11-4a60-9663-20ae8091ffb1" />
+<img width="1480" height="900" alt="5_render" src="https://github.com/user-attachments/assets/d1c5733f-fd05-4daa-8a9e-974a22925c2b" />
 
 ## Usage
 
@@ -46,7 +48,7 @@ Open a video to compare original vs. upscaled side by side. Preview a single fra
 
 ## Settings
 
-Heimdall picks reasonable defaults per video, so you usually don't need to touch `Settings`.
+Heimdall picks reasonable defaults per video, so you usually don't need to change anything.
 
 - **Model size:** The resolution ReCaVSR upscales at. Higher means more detail and slower renders. Defaults to the highest resolution that fits in your VRAM (on a Mac: in its memory).
 - **Output size:** Final video resolution. (1080p by default).
@@ -62,11 +64,11 @@ Heimdall picks reasonable defaults per video, so you usually don't need to touch
 - **Grain:** Re-applies the source's film/sensor grain so the output doesn't look waxy.
 - **Steady detail:** Reduces shimmer on fine detail during camera movement. On **Auto**, it only kicks in on shots that need it.
 - **Skip frames (beta):** Trades some quality for speed. Off by default. When on, frames that change little are made from the frames around them instead of going through the model. Renders take about 5 to 30% less time. Calm scenes gain the most, but their sharpness can vary. It also needs a bit more VRAM.
-- **Deinterlacing:** Shown for interlaced sources. **Full motion** is smoothest but takes twice as long.
+- **Deinterlacing:** Shown for interlaced sources, and under **More** for everything else. **Full motion** is smoothest but takes twice as long.
 
-Under **Advanced**, you can change the output codec, quality, upright face rotation, the small-face size threshold, color matching strength, and deblocking for heavily compressed sources.
+Under **More**, you can change the video format (H.264 in 10-bit or 8-bit, or AV1), quality, upright face rotation, the small-face size threshold, color matching strength, and deblocking for heavily compressed sources.
 
-You can also adjust the **VRAM limit** (Mac: **Memory limit**) in Settings. It defaults to a safe cap for your GPU, which you can lower if you need headroom for other apps or raise to give Heimdall more memory.
+You can also adjust the **Memory limit** there. It defaults to a safe cap for your GPU, which you can lower if you need headroom for other apps or raise to give Heimdall more memory.
 
 ## Speed
 
@@ -75,6 +77,7 @@ You can also adjust the **VRAM limit** (Mac: **Memory limit**) in Settings. It d
 | 1408×1056 | 4:3 SD video (suggested size) | ~16 fps | ~2 fps |
 | 1472×832 | Widescreen video, below the suggested size | ~25 fps | ~3 fps |
 | **2-hour movie** | | **about 2–3.5 hours** | **about 15–30 hours** |
+| **Usage while rendering** | | ~97% GPU | ~95% GPU and ~95% Neural Engine |
 
 ### Mac Only:
 

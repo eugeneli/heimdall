@@ -213,7 +213,7 @@ class Engine:
         f = work / "shot.npz"; end = int(pts[b]) if b < len(pts) else -1
         if subprocess.run([sys.executable, "-I", str(ROOT / "scan_worker.py"), src, str(int(pts[a])), str(end), str(f)], cwd=str(ROOT),
                           stdin=subprocess.DEVNULL).returncode:
-            raise Problem("This part of the video could not be read.")
+            raise Problem("This part of the video couldn't be read.")
         with np.load(f) as z: d, h = z["d"], z["h"]
         if len(d) != b - a: raise Problem(f"The video is damaged here: {len(d)} of {b - a} frames can be read.")
         return d, h
@@ -267,7 +267,7 @@ class Engine:
                     if self.lean: self.tight.add((size, wh, self.skip, m["memory_gb"]))
                     break
                 self.clean()                                                   # (only now nothing holds on to the broken-off render any more)
-                if k == len(tries) - 1: raise Problem(NO_ROOM + " Close other programs or raise the limit in Settings.")
+                if k == len(tries) - 1: raise Problem(NO_ROOM + " Close other programs or raise the memory limit under More.")
                 if tries[k + 1][0] != size: send("note", id=self.id, kind="stepped_down", size=list(size), next=list(tries[k + 1][0]))
             if m["cmd"] == "build": Path(m["out"]).unlink(missing_ok=True); send("built", id=self.id, kernels=self.kernels())
             else: send("preview_done", id=self.id, seconds=round(time.time() - t0, 2), optimized=self.compiled > 20, **r)
@@ -554,7 +554,7 @@ class Engine:
                 import traceback; traceback.print_exc(); sys.stderr.flush(); text = f"{type(e).__name__}: {e}"
                 full = type(e).__name__ == "OutOfMemoryError"; del e; self.clean_safe()
                 send("error", id=self.id, **(dict(kind="problem",
-                                                  text=NO_ROOM + " Close other programs or raise the limit in Settings.")
+                                                  text=NO_ROOM + " Close other programs or raise the memory limit under More.")
                                              if full else dict(kind="crash", text=text[:300])))
             self.id = None
 
