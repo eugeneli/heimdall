@@ -933,7 +933,7 @@ class App(QObject):
     def _render_hint(self):
         """on the Render button: which part, and what goes in as it is"""
         if not self.info: return ""
-        lo, hi = self.part(); F = [x["version"] == "preview" for x in self.fixer.fixes if not x["undo"] and not x.get("preview") and x["lo"] < hi and x["hi"] > lo]; k = F.count(False)
+        lo, hi = self.part(); F = [x["version"] == "preview" for x in self.fixer.fixes if not x["undo"] and not x.get("preview") and not self.fixer.off(x) and x["lo"] < hi and x["hi"] > lo]; k = F.count(False)
         n = len(self.fixer.edits(self._signature(), lo, hi)) + F.count(True)
         L = [f"{c} {w}{'' if c == 1 else p}" for c, w, p in ((n, "preview", "s"), (k, "fix", "es")) if c]
         return "\n".join([x for x in (self._part_info()["text"], "Includes " + " and ".join(L) if L else "") if x])

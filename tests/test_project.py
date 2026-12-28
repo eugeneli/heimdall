@@ -222,6 +222,18 @@ new(23, 60, S2); f1, f2 = fixed(24, 0, S2), fixed(25, 60, S2); F.take_previews(S
 ok(f1["whole"] and not f2["whole"] and F.goes_in(f1).name == "whole" and (F.goes_in(f1) / "raw_span.mp4").exists() and F.goes_in(f2) == F.folder(f2["id"]), "the picture around a fix")
 P["fixes"].reverse(); F.take_previews(S1, 0, 120, True); ok([x["id"] for x in F.fixes if not x.get("preview")] == [f1["id"], f2["id"]], "the order of the player")
 P.update(fixes=[], previews=[])
+# a fix that is switched off in the player stays out of the video, and can be switched on again
+P["render"] = dict(id="11", file=a.src, out=str(T / "o11.mp4"), size=S1["size"], source=list(a.source()), settings=S1, label="", asked=S1, finished=1)
+Path(P["render"]["out"]).write_bytes(one.read_bytes()); r.parts = [dict(file=P["render"]["out"], lo=0, hi=120, first=0, fps=[30, 1], label="", asked=S1)]
+f3 = fixed(26, 60, S1, versions=["current", "span"]); a.player.goto(65); video = P["render"]["out"]; sent = lambda: [x["id"] for x in F.for_render(S1["output"], 0, 120)]
+ok(F._todo() == [f3] and F.here["ok"] and "1 fix" in a.renderHint, "a fix that is on")
+a._pick(video); ok(not F._todo() and not F.here["ok"] and F.strip["state"] == "" and "fix" not in a.renderHint and f3 in F.fixes, "switched off")
+F.begin_render(S1, 0, 120); r.state = "running"; ok(not sent() and f3 in F.fixes, "not in a render")
+r.state = ""; F._again(f3, "span"); ok(F._todo() == [f3] and F.here["ok"], "used again")
+F.begin_render(S1, 0, 120); r.state = "paused"; a._pick(video); F.take_previews(S1, 0, 120, True)
+ok(sent() == [f3["id"]] and F.here["ok"], "looking at a paused render that has the fix in it")
+f3["inside"] = False; F.take_previews(S1, 0, 120, True); ok(not sent() and not F.here["ok"], "made during the pause, then switched off")
+r.state, r.parts = "", []; P.update(fixes=[], previews=[]); P.pop("render")
 # fewer frames than the file's header says, a menu that is out of date, and a resize while the video closes
 a.player.goto(110); a.player.resize(100); ok(a.player.target == 99 and a.player.total == 100, "behind the end"); a.player.resize(120)
 a.choose("detail", 99); a.choose("detail", -1); a.player.close(); a.player.refresh(); ok(a.player.total == 0, "closed")
