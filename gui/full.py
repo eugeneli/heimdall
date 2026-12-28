@@ -151,7 +151,7 @@ class Full:
                 return p.poll() is not None
             try: self.wait(ended)
             except BaseException: p.kill(); p.wait(); raise
-            if p.returncode: raise Problem("The search for faces failed. Details are in render.log.")
+            if p.returncode: raise Problem(f"The search for faces failed. Details are in {self.d / 'render.log'}.")
         self.posed[g].set()
 
     def group_of(self, s): return next(i for i, (a, b) in enumerate(self.groups) if a <= s["a"] < b)
@@ -186,7 +186,7 @@ class Full:
             f, err = W / f"fw_{s['a']}_{B}.json", W / "fw_error.txt"
             if not f.exists(): self.put(stage="faces", prep=.7, now=True)
             def ready():
-                if err.exists(): raise Problem("The face check failed. Details are in render.log.")
+                if err.exists(): raise Problem(f"The face check failed. Details are in {self.d / 'render.log'}.")
                 return f.exists()
             self.wait(ready)
         run = W
@@ -279,7 +279,7 @@ class Full:
         with open(f, "r+b") as h: os.fsync(h.fileno())
         name = f"c_{a:08d}_{b:08d}.mp4"; self.note_fixes(name, [p.id for p in self.fixes if not p.undo and p.lo < b and p.hi > a])
         os.replace(f, self.work / name); import shutil
-        if (PM.free_gb(self.work) if MAC else shutil.disk_usage(self.work).free / 2 ** 30) < KEEP_FREE_GB: self.bad = "The disk is almost full. Make some room, then resume."
+        if (PM.free_gb(self.work) if MAC else shutil.disk_usage(self.work).free / 2 ** 30) < KEEP_FREE_GB: self.bad = "The disk is almost full. Free up some space, then resume."
 
     def note_fixes(self, name, ids):
         self.fixed[name] = ids; t = self.work / "fixes_done.tmp"; 
@@ -367,7 +367,7 @@ class Full:
                     del e
                 if err:
                     E.clean(); self.checkpoint(); fails = 1 if self.covered(s) - x > 200 else fails + 1
-                    if err == "disk": raise Problem("The disk is full. Make some room, then resume.")
+                    if err == "disk": raise Problem("The disk is full. Free up some space, then resume.")
                     if err == "memory" and a.resident >= 0: a.resident = -1; fails = 0; continue      # once more with all of the model waiting in normal memory
                     if fails >= 2: raise Problem(NO_ROOM + " Close other programs or raise the memory limit. Then resume." if err == "memory"
                                                  else f"The render stopped because of an error. Details are in {self.d / 'render.log'}.")
@@ -386,7 +386,7 @@ class Full:
         except BaseException as e:
             for f in (out.with_name(out.stem + ".video.part.mp4"), out.with_name(out.stem + ".part.mp4")): f.unlink(missing_ok=True)
             if isinstance(e, (SystemExit, OSError, av.error.FFmpegError)):
-                raise Problem(f"The finished parts could not be joined: {e}. Nothing is lost; resume to try again.")
+                raise Problem(f"The finished parts couldn't be joined: {e}. Resume to try again.")
             raise
         self.put(state="done", stage="done", out=str(out), audio=mode, fixes=[p.id for p in self.fixes if not p.undo], preset=self.a.preset,
                  finished=int(time.time()), now=True)

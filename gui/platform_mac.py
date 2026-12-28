@@ -113,7 +113,7 @@ def show_file(path): subprocess.Popen(["/usr/bin/open", "-R", str(path)])
 def _no_replacing():
     from AppKit import NSAlert
     from Foundation import NSError, NSLocalizedDescriptionKey, NSObject
-    taken = "That file exists already. Choose another name."
+    taken = "That file already exists. Choose another name."
 
     class HeimdallSavePanel(NSObject):
         """we never replace a file, so the panel must not offer it"""

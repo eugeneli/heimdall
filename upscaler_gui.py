@@ -17,7 +17,7 @@ if (HERE / "portable").exists():                                 # the release f
             with open(first_run.DATA / "app.log", "a", encoding="utf8") as f: f.write(f"\n--- {time.ctime()}\n"); traceback.print_exception(kind, e, tb, file=f)
         except OSError: pass
         if not STARTED:
-            if sys.platform == "darwin": import subprocess; subprocess.run(["/usr/bin/osascript", "-e", f'display alert "Heimdall could not start." message "Details are in {first_run.DATA / "app.log"}."']); return
+            if sys.platform == "darwin": import subprocess; subprocess.run(["/usr/bin/osascript", "-e", f'display alert "Heimdall couldn\'t start." message "Details are in {first_run.DATA / "app.log"}."']); return
             import ctypes; ctypes.windll.user32.MessageBoxW(None, "Heimdall couldn't start. Details are in data\\app.log.", "Heimdall", 0x10)
     sys.excepthook = crashed
 if LOCAL.exists():

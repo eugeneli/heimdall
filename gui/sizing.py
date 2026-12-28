@@ -121,7 +121,7 @@ def card_status(card, total_gb):
     """(kind, sentence): ok | untested | too_small | none"""
     if not card: return "none", "No NVIDIA GPU was found."
     if default_limit(card, total_gb) < LOAD_GB:
-        return "too_small", f"This GPU has {total_gb:.0f} GB of memory, which is not enough to fit the model."
+        return "too_small", f"This GPU has {total_gb:.0f} GB of memory, which isn't enough for the model."
     if not is_series_50(card): return "untested", f"{model_name(card)} is untested. It may be slow or not work."
     if int(model_name(card)[4:8]) < 5070: return "untested", f"{model_name(card)} should work, but nobody has tested it yet."
     return "ok", ""

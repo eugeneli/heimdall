@@ -273,7 +273,7 @@ class Fixer(QObject):
             if e == "ended": self._end()
             if e == "ended" or m.get("cmd") == "follow":
                 self.waiting = False; self.path = None; self.keys = {}
-                self.app.notice("engine", f"The box could not be followed. Details are in {self.app.dir / 'follow.log'}.")
+                self.app.notice("engine", f"The box couldn't be followed. Details are in {self.app.dir / 'follow.log'}.")
         self.changed.emit(); self.boxChanged.emit()
 
     def _box(self):
@@ -680,7 +680,7 @@ class Fixer(QObject):
         else:
             self.p = None
             if e == "done": a.project["review"] = self.going; a.render.spec()["out"] = self.going["new"]; a.save(); a._pick(None); a.render._look(True)
-            else: self._leftovers(); a.notice("engine", "The fixes could not be put in: " + m.get("text", "the helper stopped") + ". The video is unchanged.")
+            else: self._leftovers(); a.notice("engine", "The fixes couldn't be applied: " + m.get("text", "it stopped unexpectedly") + ". The video is unchanged.")
         self.stripChanged.emit()
 
     @Slot()

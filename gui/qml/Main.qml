@@ -163,7 +163,7 @@ Window {
                     Row {
                         id: hr; anchors.centerIn: parent; spacing: 6
                         Rectangle { width: 8; height: 8; radius: 2; color: Theme.fixed; anchors.verticalCenter: parent.verticalCenter }
-                        Label { text: Fixer.here.text; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
+                        Label { text: App.flipInfo.text === Fixer.here.text ? "Fixed" : Fixer.here.text; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
                         Btn { visible: !root.going && Fixer.strip.state !== "running" && Fixer.strip.state !== "review"; text: Fixer.here.undo ? "Keep it" : "Undo"; quiet: true; ink: Theme.accentHover; implicitHeight: 24; hint: Fixer.here.undo ? "" : "Undo fix"; anchors.verticalCenter: parent.verticalCenter; onClicked: Fixer.remove() }
                     }
                 }
@@ -279,8 +279,8 @@ Window {
                 id: sbr; y: 12; height: 42; spacing: 8; anchors.right: parent.right
                 Btn { visible: root.going; icon: Render.awake ? "eye" : "eye_off"; on: Render.awake; readonly property string machine: Qt.platform.os === "osx" ? "Mac" : "PC"; hint: Render.awake ? "Keeps the " + machine + " awake until the render is done" : "The " + machine + " may sleep, which pauses the render"; anchors.verticalCenter: parent.verticalCenter; onClicked: Render.setAwake(!Render.awake) }
                 Btn { visible: root.going; icon: "live"; on: root.rd.liveOn; hint: root.rd.liveOn ? "Live preview: on" : "Live preview: off"; anchors.verticalCenter: parent.verticalCenter; onClicked: Render.setLive(!root.rd.liveOn) }
-                Btn { visible: root.rd.state === "running"; icon: App.marked ? "check" : "flag"; hint: App.marked ? "Marked to check later" : "Mark for fixing (M)"; anchors.verticalCenter: parent.verticalCenter; onClicked: App.markSpot() }
-                Btn { visible: root.going; text: "Pause"; primary: true; active: root.rd.state !== "pausing"; hint: "Frees the GPU. You can go on later, even after a restart."; anchors.verticalCenter: parent.verticalCenter; onClicked: Render.pause() }
+                Btn { visible: root.rd.state === "running"; icon: App.marked ? "check" : "flag"; hint: App.marked ? "Marked to check later" : "Mark to check later (M)"; anchors.verticalCenter: parent.verticalCenter; onClicked: App.markSpot() }
+                Btn { visible: root.going; text: "Pause"; primary: true; active: root.rd.state !== "pausing"; hint: "Frees the GPU. You can resume later, even after a restart."; anchors.verticalCenter: parent.verticalCenter; onClicked: Render.pause() }
                 LimitValue { visible: root.rd.state === "paused" && !strip.sure && ok; anchors.verticalCenter: parent.verticalCenter }      // (a render that ran out of memory asks for it)
                 Btn { visible: root.rd.state === "paused" && !strip.sure; text: "Cancel render"; active: !root.job.busy; anchors.verticalCenter: parent.verticalCenter; onClicked: strip.sure = true }
                 Label { visible: root.rd.state === "paused" && strip.sure; text: "Delete finished part?"; font.pixelSize: 15; anchors.verticalCenter: parent.verticalCenter }
@@ -292,23 +292,31 @@ Window {
             }
         }
         Item {                                                               // the settings, and the main button at their right
-            id: sets; visible: !Render.locked || root.fixing; x: main.pad; width: parent.width - 2 * x; height: visible ? Math.max(right.height, vals.height) : 0; anchors.bottom: parent.bottom
+            id: sets; visible: !Render.locked || root.fixing; x: main.pad; width: parent.width - 2 * x; height: visible ? Math.max(right.height, root.fixing ? 0 : vf.height) : 0; anchors.bottom: parent.bottom
+            readonly property real room: main.height - area.y - (area.short_ ? 150 : 220) - transport.height - line.height - 12 - (fs.visible || strip.visible ? 62 : 0)      // the pictures keep a useful height
+            Flickable {                                                      // in a small window the settings scroll
+                id: vf; x: -12; y: 2; width: parent.width + 12 - (tight ? right.width + 12 : 0); height: Math.min(vals.height, Math.max(56, sets.room)); visible: !root.fixing
+                readonly property bool tight: vals.height > sets.room; contentHeight: vals.height; clip: tight; interactive: tight; boundsBehavior: Flickable.StopAtBounds
+                function show(o) { const y = o.mapToItem(vals, 0, 0).y; contentY = Math.max(0, Math.min(contentHeight - height, y < contentY ? y : y + o.height > contentY + height ? y + o.height - height : contentY)) }
+                Connections { target: root; function onActiveFocusItemChanged() { let o = root.activeFocusItem; for (let p = o; p; p = p.parent) if (p === vals) { vf.show(o); return } } }      // (Tab reaches the ones out of sight)
             Column {
-                id: vals; x: -12; y: 2; width: parent.width + 12 - right.width - 12; spacing: 6; visible: !root.fixing
+                id: vals; width: sets.width + 12; spacing: 6
                 Flow {
-                    width: parent.width; spacing: 8
+                    width: sets.width - right.width; spacing: 8
                     Repeater { model: App.basicKeys; SettingValue { key: modelData } }
                     Btn { text: root.more ? "Less" : "More"; quiet: true; height: 50; ink: Theme.dim; onClicked: root.more = !root.more }
                     Btn { visible: App.anyChanged; text: "Reset"; quiet: true; height: 50; ink: Theme.dim; hint: "All settings back to automatic"; onClicked: App.resetSettings() }
                 }
                 Flow {
-                    visible: root.more; width: sets.width + 12; spacing: 8
+                    visible: root.more; width: vf.width; spacing: 8
                     Repeater { model: App.advancedKeys; SettingValue { key: modelData } }
                     LimitValue {}
                     Label { text: "Uses " + App.memoryText + (Qt.platform.os === "osx" ? "" : " GPU memory") + "\n" + App.diskText + " on disk"; color: Theme.dim; font.pixelSize: 13; lineHeight: 1.1; height: 50; leftPadding: 12; rightPadding: 8; verticalAlignment: Text.AlignVCenter }
                     Btn { visible: App.engineLoaded; text: "Unload model"; quiet: true; height: 50; ink: Theme.dim; active: !root.job.busy; hint: "Frees the memory. It also happens by itself after 5 minutes."; onClicked: App.unload() }
                 }
             }
+            }
+            Rectangle { visible: vf.tight && vf.visible; x: vf.x + vf.width + 2; width: 4; radius: 2; color: Theme.dim; opacity: .6; height: Math.max(16, vf.height * vf.visibleArea.heightRatio); y: vf.y + vf.height * vf.visibleArea.yPosition }
             Row {                                                            // the fix tool
                 id: tools; visible: root.fixing; x: -12; y: 2; spacing: 8; readonly property bool free: Fixer.info.state === "draw"; enabled: free; opacity: free ? 1 : .5
                 Value { id: lb; label: "Fix length"; text: Fixer.info.length; onClicked: root.openMenu(lb, Fixer.lengths, Fixer.info.lengthIndex, i => Fixer.setLength(i), "Stops at scene changes.") }
@@ -331,7 +339,7 @@ Window {
     // ------------------------------------------------------------ closing while a render runs
     Ask {
         id: leaving; title: "A render is running"; firm: root.rd.state === "pausing"
-        text: root.rd.state === "pausing" ? "Pausing..." : "It can go on without this window. Open the app again to see how far it is."
+        text: root.rd.state === "pausing" ? "Pausing..." : "It can keep going without this window. Open the app again to see its progress."
         Btn { text: "Cancel"; quiet: true; active: root.rd.state !== "pausing"; onClicked: leaving.visible = false }
         Btn { text: "Pause and close"; active: root.rd.state !== "pausing"; onClicked: Render.closing("pause") }
         Btn { visible: root.rd.state === "running"; text: "Keep rendering"; primary: true; onClicked: Render.closing("keep") }

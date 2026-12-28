@@ -163,14 +163,14 @@ HELP = {
                                    "enlarges them."),
     "detail": ("Keep original detail", "Restores real detail the model redrew, such as text, logos and thin lines. Stronger settings stay closer to the original but look softer. "
                                      "Off is the sharpest, but small faces can warp."),
-    "grain": ("Grain", "Restores the original's grain, which the model removes. It makes the files bigger."),
-    "steady": ("Steady detail", "Stops fine detail from shimmering when the camera moves. Auto uses it only in those shots."),
+    "grain": ("Grain", "Restores the original's grain, which the model removes. This makes the file bigger."),
+    "steady": ("Steady detail", "Stops fine detail from shimmering when the camera moves. Auto uses it only in those scenes."),
     "skip": ("Skip frames (beta)", "Trades some quality for speed. Calm scenes render faster, but their sharpness can vary."),
-    "format": ("Video format", "H.264 plays almost everywhere. AV1 makes smaller files, but older devices may not play it."),
+    "format": ("Video format", "10-bit H.264 plays on most computers, but not on every TV or phone. AV1 makes smaller files, but older devices may not play it."),
     "deinterlace": ("Deinterlacing", "For interlaced video. Full motion is the smoothest, but it doubles the render time."),
     "crf": ("File quality", "Lower numbers keep more detail and make bigger files."),
-    "tilted": ("Tilted faces", "Turns tilted faces upright for the model, then back. It handles upright faces better."),
-    "face_limit": ("Face size limit", "Faces smaller than this (their height in the original) use the Small faces setting. In between, the two are blended."),
+    "tilted": ("Tilted faces", "The model handles upright faces better, so tilted ones are turned upright for it and then turned back."),
+    "face_limit": ("Face size limit", "Faces shorter than this in the original use the Small faces setting. In between, the two are blended."),
     "match": ("Match colors", "Keeps brightness and color close to the original. Without it, dark areas get darker."),
     "deblock": ("Reduce blocks", "Softens the square blocks that heavy compression leaves in old files."),
 }
@@ -297,7 +297,7 @@ class App(QObject):
         n = self.kind.get("holes") or 0
         return (f"{n} missing frame{'s' * (n != 1)}" + " and " * bool(self.kind.get("damaged")) if n
                 else "") + (("damaged" if n else "Damaged") + " frames" if self.kind.get("damaged")
-                            else "") + ": the one before is shown there, so the sound stays in sync."
+                            else "") + ": the previous frame is repeated there, so the sound stays in sync."
 
     def _again(self, text=None):
         """the open video once more, with another way of deinterlacing, at the same place and with the same settings"""
@@ -314,11 +314,13 @@ class App(QObject):
         path = str(Path(path).resolve())
         if self.render.busy(): self.notice("engine", "Pause the render to open another video."); return
         try:
-            if os.path.isdir(path): raise ValueError("it is a folder")
+            if os.path.isdir(path): raise ValueError("it's a folder")
             st = os.stat(path); d, src, mode = self.where(path); info = media.probe(src)
             if path.lower().endswith(".dei"): raise ValueError("open the video itself")
-        except Exception as e: self.notice("open", f"{Path(path).name} can't be opened: {e}"); return
-        if self.fixer.p: self.notice("engine", "Fixes are being put into the video. Wait for it before you open another one."); return
+        except Exception as e:
+            why = "it's damaged or not a video" if type(e).__name__ == "InvalidDataError" else getattr(e, "strerror", None) or e       # (without FFmpeg's number and the whole path)
+            self.notice("open", f"{Path(path).name} can't be opened: {why}."); return
+        if self.fixer.p: self.notice("engine", "Fixes are being applied. Wait for that before you open another video."); return
         if self.fixer.swapping: self.notice("engine", "The video is being replaced. Try again in a moment."); return
         self.close_video(); self.notices.clear()
         self.path, self.src, self.mode, self.info, self.dir = path, src, mode, info, d
@@ -342,7 +344,7 @@ class App(QObject):
         self.gpu = read_gpu(); t = S.card_status(self.gpu["name"], self.gpu["total"])[1]
         if t: self.notices["card"] = t
         if self.kind.get("fill") and self._gap_text(): self.notices["timing"] = self._gap_text()
-        if info["turned"]: self.notices["turned"] = "This video is stored sideways and only turned by the player. The finished one will be sideways."
+        if info["turned"]: self.notices["turned"] = "This video is stored sideways and turned during playback. The finished video will be sideways."
         if info["hdr"]: self.notices["hdr"] = "HDR video: Heimdall can't convert it, so the colors will look pale."
         self._check_size(); self.changed.emit(); self.keysChanged.emit(); self.settingsChanged.emit(); self.previewsChanged.emit(); self.noticesChanged.emit()
         self.scan = Process([ROOT / "gui" / "analyse.py", src, self.dir], self.dir / "analyse.log", low=True); self.scan.message.connect(self._scanned)
@@ -399,7 +401,7 @@ class App(QObject):
         a, b, c, d = w[1]
         T = [f"{n} {x}{e * (n != 1)}" for n, x, e in ((a, "preview", "s"), (b, "fix", "es"), (c, "mark", "s"))
              if n] + ["an unfinished render"] * bool(d)
-        return ", ".join(T) + (f" ({size / 2 ** 30:.1f} GB)" if size > 2 ** 29 else f" ({max(1, size / 2 ** 20):.0f} MB)") + "."
+        return (T[0][:1].upper() + ", ".join(T)[1:] if T else "") + (f" ({size / 2 ** 30:.1f} GB)" if size > 2 ** 29 else f" ({max(1, size / 2 ** 20):.0f} MB)") + "."
 
     @Slot()
     def quit(self, delete=False):
@@ -446,7 +448,7 @@ class App(QObject):
                 self.prefs["last_video"] = self.path; self.project["position"] = self.player.target
                 write_json(self.dir / "project.json", self.project)
             write_json(DATA / "app.json", self.prefs)
-        except OSError as e: self.notice("save", f"The project can't be saved ({e.strerror}). Check the free space on {DATA.drive or 'the disk'}.")
+        except OSError as e: self.notice("save", f"Your work can't be saved ({e.strerror}). Check the free space on {DATA.drive or 'the disk'}.")
         else:
             if "save" in self.notices: self.dismiss("save")
 
@@ -467,8 +469,8 @@ class App(QObject):
             if (gaps or even or two) and self.kind.get("grid"):
                 if used:
                     if gaps or even:
-                        self.notice("timing", "Uneven frame rate: the finished video will drift away from its sound." if even
-                                    else f"{gaps} frames are missing in this video, so the finished one will run ahead of the sound.")
+                        self.notice("timing", "Uneven frame rate: the finished video will drift out of sync with its sound." if even
+                                    else f"{gaps} missing frame{'s' * (gaps != 1)}: the finished video will run ahead of its sound.")
                 else:
                     self._fields(fill=True)
                     if self._gap_text(): self.notice("timing", self._gap_text())
@@ -480,14 +482,14 @@ class App(QObject):
                     def again(p=self.path):
                         if self.path != p or self.src != p: return
                         fps = 2 * float(Fraction(self.kind["grid"]["fps"]) if self.kind.get("fill") else self.info["fps"])
-                        self._again(f"Interlaced video: deinterlaced to {fps:.4g} fps. Change it under Deinterlacing.")
+                        self._again(f"Interlaced video: deinterlaced to {fps:.4g} fps. You can change this in the settings.")
                     QTimer.singleShot(0, again)
-            if own == "off" and x > .5: self.notice("interlaced", "Interlaced video: moving edges will look like combs. Turn on Deinterlacing.")
+            if own == "off" and x > .5: self.notice("interlaced", "Interlaced video: moving edges will look like combs. Turn on Deinterlacing in the settings.")
             elif .2 < x <= .5 and not own:
                 self.notice("interlaced", "Parts look interlaced. If moving edges look like combs, turn on Deinterlacing in the settings.")
         elif e == "jump":
             self.clock_jump = self.scan_failed = True; self.settingsChanged.emit()
-            self.notice("scan", f"The times in this video jump at {time_label(m['at'])}, probably where two recordings were joined. It can't be upscaled like this. Open the original recordings instead.")
+            self.notice("scan", f"The timing of this video jumps at {time_label(m['at'])}, probably because two recordings were joined. It can't be upscaled like this. Open the original recordings instead.")
         elif e == "scanning": self.cut_part = m["part"]
         elif e == "cuts": self.cuts = m["cuts"]
         elif e == "faces": 
@@ -496,7 +498,7 @@ class App(QObject):
         elif e == "scanned": self.scanned = True; self._find_spots()
         elif e == "failed" and m.get("faces"):
             self.scan_failed = True
-            self.notice("scan", "Face detection didn't work, so this video can't be rendered. Details are in analyse.log." if MAC else "Windows' face detection didn't work, so this video can't be rendered. Details are in analyse.log. On Windows N, install the Media Feature Pack.")
+            self.notice("scan", ("Face detection" if MAC else "Windows' face detection") + f" didn't work, so this video can't be rendered. Details are in {self.dir / 'analyse.log'}." + ("" if MAC else " On Windows N, install the Media Feature Pack."))
         elif e == "failed" and self.kind.get("grid") and not self.kind.get("fill") and self._used():
             self.scan_failed = True
             self.notice("scan", "Part of this video may be damaged. Previews still work where it can be read. To render it, close Heimdall, choose Delete work and open the video again.")
@@ -504,7 +506,7 @@ class App(QObject):
             self._fields(fill=True, damaged=True); QTimer.singleShot(0, lambda p=self.src: self.src == p and self._again())
         elif e == "failed" or e == "ended" and not self.scanned and not self.scan_failed:
             self.scan_failed = True
-            self.notice("scan", "Part of this video couldn't be analysed, so it may be damaged. Previews still work where it can be read.")
+            self.notice("scan", "Part of this video couldn't be analyzed, so it may be damaged. Previews still work where it can be read.")
 
     def scan_text(self):
         if self.scanned: return ""
@@ -674,7 +676,7 @@ class App(QObject):
     def _size_notes(self):
         """what holds for several sizes of the list, said once above it"""
         L = self.sizes(); low = [o for o in L if o["fits"] and o["low_scale"]]; m = max(low, key=lambda o: o["w"], default=None)
-        return (f" {m['w']}x{m['h']}{' and smaller' * (len(low) > 1)} may look rough." if low else "") + (" The grey ones don't fit the memory limit." if any(not o["fits"] for o in L) else "")
+        return (f" {m['w']}x{m['h']}{' and smaller' * (len(low) > 1)} may look rough." if low else "") + (" The gray ones don't fit the memory limit." if any(not o["fits"] for o in L) else "")
 
     @Slot(str, result="QVariantMap")
     def setting(self, key):
@@ -703,7 +705,7 @@ class App(QObject):
     def _deinterlace(self, mode):
         if mode == self.mode: return True
         if self.job or self.fixer.state or self.fixer.p or self.project.get("review"):
-            self.notice("engine", "Finish or cancel what is going on first."); return False
+            self.notice("engine", "Finish or cancel the current step first."); return False
         self._fields(deinterlace=None if mode == self._auto_fields() else mode); self._again(); return True
 
     @Slot()
@@ -1002,7 +1004,7 @@ class App(QObject):
     def cancel(self):
         if self.job and self.engine: self.job["stage"] = "cancelling"; self.engine.send(cmd="cancel", id=self.job["id"]); self.jobChanged.emit()
 
-    STAGES = dict(starting="Loading model...", looking="Finding the start of this shot...", faces="Looking for faces...", upscaling="Upscaling...",
+    STAGES = dict(starting="Loading model...", looking="Finding the start of this scene...", faces="Looking for faces...", upscaling="Upscaling...",
                   optimizing="Optimizing for your hardware...", versions="Making the versions...", upright="Fixing faces...", cancelling="Canceling...")
 
     def _job(self):
@@ -1022,7 +1024,7 @@ class App(QObject):
         if e == "ended":
             self.engine, self.loaded = None, False
             if self.build: self.build_skip.add(str(self.build["key"])); self.build = None; self.buildChanged.emit()
-            if j and j["serial"] == self.serial: self.notice("engine", f"The model stopped unexpectedly. Try again; details are in {DATA / 'engine.log'}.")
+            if j and j["serial"] == self.serial: self.notice("engine", f"The model stopped unexpectedly. Try again. Details are in {DATA / 'engine.log'}.")
             if j: self._end_job()
             self.engineChanged.emit(); return
         if e == "note" and m["kind"] == "no_neural":                                # a Mac: once per window
@@ -1041,8 +1043,8 @@ class App(QObject):
                 if m["stage"] != "starting" and not self.loaded: self.loaded = True; self.engineChanged.emit()
             self.jobChanged.emit()
         elif e == "note" and j["serial"] == self.serial:                               # (not of a video that was open before)
-            if m["kind"] == "stepped_down": self.notice("engine", "{}x{} is over the memory limit; previewed at {}x{}.".format(*m["size"], *m["next"]))
-            elif m["kind"] == "no_span": self.notice("engine", "SPAN model missing: small faces are only enlarged.")
+            if m["kind"] == "stepped_down": self.notice("engine", "{}x{} is over the memory limit, so this preview is {}x{}.".format(*m["size"], *m["next"]))
+            elif m["kind"] == "no_span": self.notice("engine", "The SPAN model is missing, so small faces are only enlarged.")
         elif e == "preview_done":
             self._learn(m)
             if j["serial"] == self.serial:
@@ -1050,11 +1052,11 @@ class App(QObject):
                 self.project["previews"].append(dict(file=j["file"], first=m["first"], lo=m["lo"], hi=m["hi"], fps=m["fps"], size=m["size"], asked=j["asked"], label=label,
                                                      peak_gb=m["peak_gb"], made=int(time.time())))
                 self._pick(j["file"]); self.save()
-                if not m["certain"]: self.notice("engine", "Long shot: the full render may differ slightly here.")
+                if not m["certain"]: self.notice("engine", "This scene is long, so the full render may differ slightly here.")
             self._end_job(True); self.settingsChanged.emit(); self.player.refresh()
         elif e == "fix_done": self._end_job(True, m)
         elif e in ("error", "cancelled"):
-            if e == "error" and j["serial"] == self.serial: self.notice("engine", m["text"] if m["kind"] == "problem" else f"That failed. Details are in {DATA / 'engine.log'}.")
+            if e == "error" and j["serial"] == self.serial: self.notice("engine", m["text"] if m["kind"] == "problem" else f"Something went wrong. Details are in {DATA / 'engine.log'}.")
             self._end_job()
 
     def _end_job(self, ok=False, *a):

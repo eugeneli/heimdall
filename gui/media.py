@@ -286,9 +286,9 @@ if sys.platform == "darwin": import platform_mac; Sound = platform_mac.sound(Sou
 def probe(path):
     """what the window shows at once (no packet scan): a dict, or raises"""
     with av.open(str(path)) as c:
-        if not c.streams.video: raise ValueError("no video in this file")
+        if not c.streams.video: raise ValueError("there is no video in it")
         v = c.streams.video[0]; f = next(c.decode(v), None)
-        if f is None: raise ValueError("no picture in it can be read")
+        if f is None: raise ValueError("none of its frames can be read")
         sar = v.sample_aspect_ratio or Fraction(1)
         rate = Fraction(v.average_rate or v.guessed_rate or 25)
         best = min(deinterlace.STD, key=lambda r: abs(r - rate)); fps = best if abs(best - rate) < 0.01 else rate      # as recavsr_util.snap_fps

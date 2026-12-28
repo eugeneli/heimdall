@@ -213,7 +213,7 @@ class Engine:
         f = work / "shot.npz"; end = int(pts[b]) if b < len(pts) else -1
         if subprocess.run([sys.executable, "-I", str(ROOT / "scan_worker.py"), src, str(int(pts[a])), str(end), str(f)], cwd=str(ROOT),
                           stdin=subprocess.DEVNULL).returncode:
-            raise Problem("This part of the video could not be read.")
+            raise Problem("This part of the video couldn't be read.")
         with np.load(f) as z: d, h = z["d"], z["h"]
         if len(d) != b - a: raise Problem(f"The video is damaged here: {len(d)} of {b - a} frames can be read.")
         return d, h
