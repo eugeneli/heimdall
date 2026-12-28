@@ -9,10 +9,10 @@ Rectangle {
     Keys.onEscapePressed: if (!firm) visible = false
     MouseArea { anchors.fill: parent; hoverEnabled: true; onWheel: e => e.accepted = true }
     Rectangle {
-        anchors.centerIn: parent; width: 440; height: c.height + 44; radius: 10; color: Theme.panel; border.width: 1; border.color: Theme.edge
+        anchors.centerIn: parent; width: 460; height: c.height + 48; radius: 14; color: Theme.panel
         Column {
-            id: c; x: 22; y: 22; width: parent.width - 44; spacing: 14
-            Label { text: a.title; font.pixelSize: 16; font.weight: Font.DemiBold }
+            id: c; x: 24; y: 24; width: parent.width - 48; spacing: 14
+            Label { text: a.title; font.pixelSize: 18; font.weight: Font.DemiBold }
             Label { text: a.text; color: Theme.dim; width: parent.width; wrapMode: Text.Wrap }
             Row { id: row; spacing: 8; anchors.right: parent.right }
         }

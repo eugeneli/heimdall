@@ -20,7 +20,7 @@ class Loop(QObject):
     changed = Signal(); moved = Signal()
 
     def __init__(self):
-        super().__init__(); self.sides, self.clips, self.n, self.fps, self.f, self.on, self.t0, self.begun = [], [], 0, 25.0, 0, False, 0.0, False
+        super().__init__(); self.sides, self.clips, self.n, self.fps, self.f, self.on, self.t0, self.begun, self.big, self.pick = [], [], 0, 25.0, 0, False, 0.0, False, None, 0
         self.timer = QTimer(self); self.timer.setTimerType(Qt.TimerType.PreciseTimer); self.timer.setSingleShot(True); self.timer.timeout.connect(self._tick)
 
     def open(self, files, n, fps):
@@ -32,16 +32,26 @@ class Loop(QObject):
     def close(self):
         self.on = False; self.timer.stop()
         for s in self.sides: s.dec.close(); s.pane = None
-        self.sides, self.clips = [], []
+        self.sides, self.clips, self.big, self.pick = [], [], None, 0
 
     def attach(self, k, pane):
-        if k < len(self.sides): self.sides[k].pane = pane; pane.widthChanged.connect(self._fit); pane.heightChanged.connect(self._fit); self._fit()
+        if k >= len(self.sides): return
+        if k < 0: self.big = pane
+        else: self.sides[k].pane = pane
+        pane.widthChanged.connect(self._fit); pane.heightChanged.connect(self._fit); self._fit()
+
+    def choose(self, k):
+        """clip k is the one that is also shown large"""
+        self.pick = k; im = self.sides[k].get(self.f) if k < len(self.sides) else None
+        if self.big and im is not None: self.big.show(im)
 
     def _fit(self):
         new = False
         for s in self.sides:
-            if s.pane is None or s.pane.width() < 8 or s.pane.height() < 8 or s.pane.window() is None: continue
-            r = s.pane.window().devicePixelRatio(); z = (round(s.pane.width() * r / 2) * 2, round(s.pane.height() * r / 2) * 2)
+            p = s.pane
+            if p is None or p.width() < 8 or p.height() < 8 or p.window() is None: continue
+            if self.big and self.big.width() > p.width(): p = self.big                 # any of them may be shown large at once
+            r = p.window().devicePixelRatio(); z = (round(p.width() * r / 2) * 2, round(p.height() * r / 2) * 2)
             if s.size != z: s.size = z; s.cache.clear(); new = True
         if new: self._from(self.f)
 
@@ -57,6 +67,7 @@ class Loop(QObject):
         P = [s.get(f) for s in self.sides]
         if any(p is None or s.pane is None for p, s in zip(P, self.sides)): return False
         for p, s in zip(P, self.sides): s.pane.show(p)
+        if self.big and self.pick < len(P): self.big.show(P[self.pick])
         self.f = f; self.moved.emit(); return True
 
     def _ready(self):
@@ -337,11 +348,17 @@ class Fixer(QObject):
 
     # ============================================================ picking one
     @Slot(int, QObject)
-    def attach(self, k, pane): self.loop.attach(k if self.made.get("original", True) else k - 1, pane)      # (slot 0 is the original)
+    def attach(self, k, pane):
+        """slot 0 is the original, then the versions; -1 shows the chosen one large"""
+        self.loop.attach(k if k < 0 else k - self._lead(), pane); self._large()
+
+    def _lead(self): return 0 if self.made.get("original", True) else 1
+
+    def _large(self): self.loop.choose(self.picked + 1 - self._lead())
 
     @Slot(int)
     def choose(self, k):
-        if self.state == "pick" and 0 <= k < len(self.made["versions"]): self.picked = k; self.changed.emit()
+        if self.state == "pick" and 0 <= k < len(self.made["versions"]): self.picked = k; self._large(); self.changed.emit()
 
     @Slot()
     def use(self):

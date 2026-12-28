@@ -2,7 +2,9 @@
 import time
 from collections import OrderedDict
 
+import numpy as np
 from PySide6.QtCore import Property, QObject, QRectF, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickItem, QQuickWindow, QSGSimpleTextureNode, QSGTexture
 
 import media
@@ -15,7 +17,10 @@ class VideoPane(QQuickItem):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFlag(QQuickItem.Flag.ItemHasContents, True); self.im, self.fresh = None, False
+        self.setFlag(QQuickItem.Flag.ItemHasContents, True); self.im, self.fresh, self._tiny = None, False, False
+
+    def _set_tiny(self, on): self._tiny = on
+    tiny = Property(bool, lambda s: s._tiny, _set_tiny)        # shown much smaller than decoded: needs mipmaps to stay smooth
 
     def show(self, im):
         if im is self.im: return
@@ -31,9 +36,38 @@ class VideoPane(QQuickItem):
         if node is None:
             node = QSGSimpleTextureNode(); node.setOwnsTexture(True); node.setFiltering(QSGTexture.Filtering.Linear); self.fresh = True
         if self.fresh:
-            node.setTexture(self.window().createTextureFromImage(self.im, QQuickWindow.CreateTextureOption.TextureIsOpaque)); self.fresh = False
+            O = QQuickWindow.CreateTextureOption; t = self.window().createTextureFromImage(self.im, O.TextureIsOpaque | O.TextureHasMipmaps if self._tiny else O.TextureIsOpaque)
+            if self._tiny: t.setMipmapFiltering(QSGTexture.Filtering.Linear)
+            node.setTexture(t); self.fresh = False
         node.setRect(QRectF(0, 0, self.width(), self.height()))
         return node
+
+
+def smooth_scale(n, k):
+    """matrix that enlarges n values k times, evenly blended"""
+    x = np.clip((np.arange(n * k) + .5) / k - .5, 0, n - 1); i = np.minimum(x.astype(int), n - 2); m = np.zeros((n * k, n), np.float32)
+    m[np.arange(n * k), i] = 1 - (x - i); m[np.arange(n * k), i + 1] = x - i; return m
+
+
+class Backdrop(VideoPane):
+    """behind everything: the picture, very blurred and dark. While pictures run it changes slowly, so cuts don't flash"""
+    W, H, K = 32, 18, 10
+
+    def __init__(self, parent=None):
+        super().__init__(parent); self.now, self.n = None, 0
+        def blur(n): g = np.exp(-((np.arange(n)[:, None] - np.arange(n)) / 2.6) ** 2 / 2); return (g / g.sum(1, keepdims=True)).astype(np.float32)
+        self.down, self.across = smooth_scale(self.H, self.K) @ blur(self.H), smooth_scale(self.W, self.K) @ blur(self.W)
+        self.noise = np.random.default_rng(1).random((self.H * self.K, self.W * self.K, 1), np.float32)       # hides the steps between dark shades
+
+    def tint(self, im, soft):
+        self.n += 1
+        if soft and self.now is not None and self.n % 3: return
+        A, T, W, H = Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode, self.W, self.H
+        q = im.scaled(W * 4, H * 4, A, T.FastTransformation).scaled(W, H, A, T.SmoothTransformation).convertToFormat(QImage.Format.Format_RGBX8888)
+        x = np.frombuffer(q.constBits(), np.uint8).reshape(H, W, 4)[..., :3].astype(np.float32); self.now = x if not soft or self.now is None else self.now + (x - self.now) * .12
+        g = self.now.mean(2, keepdims=True); y = (g + (self.now - g) * .85) * .38; y *= 64 / np.maximum(64, y.max(2, keepdims=True))      # never bright: white words are on top
+        y = np.einsum("ab,bcd,ec->aed", self.down, y, self.across, optimize=True); out = np.full((*y.shape[:2], 4), 255, np.uint8); out[..., :3] = y + self.noise
+        self.show(QImage(out.tobytes(), out.shape[1], out.shape[0], out.shape[1] * 4, QImage.Format.Format_RGBX8888).copy())
 
 
 class Cache:
@@ -78,7 +112,7 @@ class Player(QObject):
         self.total, self.fps, self.target, self.shown, self.drag = 0, 25.0, 0, -1, False
         self._play, self._muted, self.sound, self.t0, self.f0, self.info, self.path = False, False, None, 0.0, 0, None, None
         self.timer = QTimer(self); self.timer.setTimerType(Qt.TimerType.PreciseTimer); self.timer.setSingleShot(True); self.timer.timeout.connect(self._tick)
-        self._volume = 1.0; self.following, self.at = False, None
+        self._volume = 1.0; self.following, self.at, self.back = False, None, None
         self.quiet = QTimer(self); self.quiet.setSingleShot(True); self.quiet.setInterval(8000); self.quiet.timeout.connect(self._rest)
 
     frame = Property(int, lambda s: s.target, notify=frameChanged)
@@ -96,6 +130,7 @@ class Player(QObject):
         for s in (self.left, self.right):
             s.dec.idle(); s.cache.clear(); s.clip_at = lambda f: None
             if s.pane: s.pane.show(None)
+        if self.back: self.back.show(None); self.back.now = None
 
     def resize(self, n):
         """the file is read now and has another number of frames than its header says"""
@@ -142,8 +177,11 @@ class Player(QObject):
         """both sides or nothing: True if frame f is now on screen"""
         a, b = self.left.get(f), self.right.get(f)
         if a is None or (b is None and self.right.clip_at(f) is not None): return False
-        if a is not self.left.pane.im or b is not self.right.pane.im: self.left.pane.show(a); self.right.pane.show(b)
+        if a is not self.left.pane.im or b is not self.right.pane.im: self.left.pane.show(a); self.right.pane.show(b); self._tint(a, self._play or self.drag)
         self.shown = f; return True
+
+    def _tint(self, im, soft):
+        if self.back: self.back.tint(im, soft)
 
     def _ready(self):
         if self.following: return
@@ -168,7 +206,7 @@ class Player(QObject):
             self.left.dec.play(self.left.clip_at(f)[0], f, self.left.size, self.total - 1)
         self.at = (k, f); self.left.collect(f); a = self.left.get(f)
         if a is None: return False
-        self.left.pane.show(a); self.right.pane.show(im); self.shown = self.target = f; self.frameChanged.emit(); return True
+        self.left.pane.show(a); self.right.pane.show(im); self._tint(a, True); self.shown = self.target = f; self.frameChanged.emit(); return True
 
     # ---- playback
     @Slot()

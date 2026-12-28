@@ -48,7 +48,7 @@ def build(argv):
         from Foundation import NSUserDefaults; NSUserDefaults.standardUserDefaults().registerDefaults_({"NSTreatUnknownArgumentsAsOpen": "NO"})
     ui = (MacApp if A.MAC else QGuiApplication)(argv); ui.setApplicationName("Heimdall")
     if not (A.MAC and (HERE / "portable").exists()): ui.setWindowIcon(QIcon(str(HERE / "gui" / "icons" / "heimdall.ico")))      # (Heimdall.app has its own)
-    qmlRegisterType(player.VideoPane, "Upscaler", 1, 0, "VideoPane")
+    qmlRegisterType(player.VideoPane, "Upscaler", 1, 0, "VideoPane"); qmlRegisterType(player.Backdrop, "Upscaler", 1, 0, "Backdrop")
     a = A.App(); ui.open = a.open; e = QQmlApplicationEngine(); c = e.rootContext(); c.setContextProperty("App", a); c.setContextProperty("Player", a.player)
     c.setContextProperty("Render", a.render)
     c.setContextProperty("Fixer", a.fixer); c.setContextProperty("Loop", a.fixer.loop)
@@ -67,6 +67,7 @@ def build(argv):
         wait.timeout.connect(look); ui.open = lambda f: (todo.append(f), look())
     sides = ((P.left, w.findChild(QQuickItem, "paneLeft")), (P.right, w.findChild(QQuickItem, "paneRight")))
     for s, p in sides: s.pane = p
+    P.back = w.findChild(QQuickItem, "backdrop")
 
     def fit():
         """decode at the size on screen (zoom included), never above the file's own size"""

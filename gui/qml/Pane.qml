@@ -3,7 +3,7 @@ import Upscaler
 
 // one of the two pictures; both are zoomed and panned together (root.zoom, root.cx, root.cy)
 Rectangle {
-    id: p; color: "#0b0b0c"
+    id: p; color: "#70000000"
     property string tag; property string paneName
     default property alias extra: over.data
     Item {
@@ -13,7 +13,6 @@ Rectangle {
             x: Math.round(p.width / 2 - root.cx * width); y: Math.round(p.height / 2 - root.cy * height)
         }
     }
-    Rectangle { anchors.fill: parent; anchors.margins: -5; radius: 11; color: "transparent"; border.width: 5; border.color: Theme.bg }     // rounded corners
     MouseArea {
         anchors.fill: parent; cursorShape: root.zoom > 1 ? (pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor) : Qt.ArrowCursor
         property real lx; property real ly
@@ -26,5 +25,5 @@ Rectangle {
         }
     }
     Item { id: over; anchors.fill: parent }
-    Rectangle { x: 9; y: 9; color: Theme.bg; radius: 5; height: 23; width: t.implicitWidth + 16; Label { id: t; anchors.centerIn: parent; text: p.tag; font.pixelSize: 12 } }
+    Tag { text: p.tag }
 }

@@ -20,6 +20,7 @@ models/
 *.png
 !gui/icons/*.png
 *.jpg
+!gui/icons/*.jpg
 *.webp
 *.npz
 *.log

@@ -30,7 +30,7 @@ Item {
         color: "transparent"; border.width: 2; border.color: Theme.accent
         Repeater {
             model: o.st === "draw" ? 4 : 0
-            Rectangle { width: 9; height: 9; radius: 2; color: Theme.accent; x: index % 2 ? parent.width - 5 : -4; y: index > 1 ? parent.height - 5 : -4 }
+            Rectangle { width: 12; height: 12; radius: 6; color: Theme.accent; x: index % 2 ? parent.width - 7 : -5; y: index > 1 ? parent.height - 7 : -5 }
         }
     }
     MouseArea {

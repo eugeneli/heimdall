@@ -55,7 +55,7 @@ ok(not x.hasError() and a.player.target == 30, "jump"); a.player.goto(0)
 
 # [ and ]: exactly the frame on screen, however short the video is, and the other end stays
 def items(o): return [o] + [x for k in o.childItems() for x in items(k)]
-def bars(): return sorted((o for o in items(w.contentItem()) if o.property("color") and o.property("color").name(o.property("color").NameFormat.HexArgb) == "#b8151516"), key=lambda o: o.x())
+def bars(): return sorted((o for o in items(w.contentItem()) if o.property("color") and o.property("color").name(o.property("color").NameFormat.HexArgb) == "#c80b0b0d"), key=lambda o: o.x())
 keep = a.info, a.project; tl = [o for o in items(w.contentItem()) if o.metaObject().indexOfProperty("hoverX") >= 0][0]
 for n in (60, 36000):
     a.info, a.project, got = dict(keep[0], frames=n), dict(keep[1]), []
@@ -67,6 +67,25 @@ for n in (60, 36000):
 for lo, hi, text, name in ((61, 62, "0:02.03 to 0:02.06", " 0.02.03-0.02.06"), (1799, 1800, "0:59.96 to 1:00.00", " 0.59.96-1.00.00"), (60, 360, "0:02 to 0:12", " 0.02-0.12"), (0, 36000, "", "")):
     a.project["part"] = [lo, hi]; ok((a._part_info()["text"], a.part_name()) == (text, name), (a._part_info()["text"], a.part_name()))
 a.info, a.project = keep; del a._settings_moved; a.changed.emit(); a.settingsChanged.emit()
+
+# the brackets on the timeline can be dragged, but not past each other
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtTest import QTest
+def drag(side, f):
+    g = next(o for o in items(tl) if o.property("side") == side); y = 20; B = Qt.MouseButton.LeftButton; N = Qt.KeyboardModifier.NoModifier
+    at = lambda x: tl.mapToScene(QPointF(x, y)).toPoint(); QTest.mousePress(w, B, N, at(g.x() + 5)); QTest.mouseMove(w, at(g.x() + 9)); QTest.mouseMove(w, at(f / (a.info["frames"] - 1) * tl.width())); QTest.mouseRelease(w, B, N, at(f / (a.info["frames"] - 1) * tl.width())); wait(lambda: False, .1)
+    return a.part()
+a.player.goto(20); a.setPart(-1); a.player.goto(40); a.setPart(1); wait(lambda: False, .1)
+got = [drag(-1, 10), drag(1, 30), drag(1, 3), drag(1, 50), drag(-1, 55)]; ok(got == [(10, 41), (10, 31), (10, 11), (10, 51), (50, 51)], got)
+a.setPart(0); a.player.goto(0)
+
+# a setting picked with the mouse: the closed pop-up no longer listens to the keyboard
+v = next(o for o in items(w.contentItem()) if o.property("key") == "detail"); mid = lambda o: o.mapToScene(QPointF(o.width() / 2, o.height() / 2)).toPoint()
+click = lambda o: (QTest.mouseClick(w, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, mid(o)), wait(lambda: False, .15))
+click(v); rows = [o for o in items(w.contentItem()) if o.metaObject().className().startswith("QQuickMouseArea") and o.isVisible() and o.height() == 34 and o.width() > 200]
+ok(w.property("menuOwner") is not None and len(rows) == 4, ("pop-up", len(rows))); click(rows[1]); was = a.setting("detail")["text"]; ok(w.property("menuOwner") is None and was == a.setting("detail")["options"][1]["text"], was)
+for k in (Qt.Key.Key_Down, Qt.Key.Key_Down, Qt.Key.Key_Return): QTest.keyClick(w, k)
+ok(a.setting("detail")["text"] == was, ("changed unseen", was, a.setting("detail")["text"])); a.resetSettings()
 
 r = a.render; a.project["render"] = dict(id="1")
 r.state, r._read, r._learn = "running", lambda: dict(state="running", notes=["no_span", "no_pose"]), lambda: None; A_ = __import__("render")
