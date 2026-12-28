@@ -7,6 +7,7 @@ Rectangle {
     property color ink: Theme.text
     readonly property bool isControl: true
     signal clicked()
+    onVisibleChanged: root.gone(this)
     implicitHeight: primary && text ? 42 : 34; implicitWidth: text ? row.implicitWidth + (primary ? 48 : quiet ? 20 : 28) : 34; radius: primary || !quiet ? height / 2 : 8; activeFocusOnTab: active || activeFocus
     color: !active ? (quiet ? "transparent" : "#12ffffff") : primary ? (m.containsMouse ? Theme.accentHover : Theme.accent) : m.containsMouse ? (on ? "#80e2b04a" : Theme.buttonHover) : on ? "#59e2b04a" : quiet ? "transparent" : Theme.button
     border.width: activeFocus ? 1.5 : 0; border.color: primary ? "#ffffff" : Theme.accent

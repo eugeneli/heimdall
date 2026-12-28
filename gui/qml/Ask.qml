@@ -7,6 +7,7 @@ Rectangle {
     z: 65; visible: false; anchors.fill: parent; color: "#b0000000"
     property bool firm: false                                      // (it is decided already)
     Keys.onEscapePressed: if (!firm) visible = false
+    onVisibleChanged: root.gone(this)
     MouseArea { anchors.fill: parent; hoverEnabled: true; onWheel: e => e.accepted = true }
     Rectangle {
         anchors.centerIn: parent; width: 460; height: c.height + 48; radius: 14; color: Theme.panel

@@ -5,6 +5,7 @@ Rectangle {
     id: v; property string label; property string text; property bool changed: false
     readonly property bool isControl: true; readonly property bool lit: root.menuOwner === v
     signal clicked()
+    onVisibleChanged: root.gone(this)
     width: Math.max(l.implicitWidth, t.implicitWidth) + 24; height: 50; radius: 9; activeFocusOnTab: true
     color: lit ? Theme.accent : m.containsMouse ? Theme.button : "transparent"
     border.width: activeFocus ? 1.5 : 0; border.color: Theme.accent

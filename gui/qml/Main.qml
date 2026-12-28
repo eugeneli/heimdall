@@ -57,7 +57,9 @@ Window {
         menu.above = p.y; menu.below = p.y + owner.height; menuOwner = owner
         if (menu.limit) slider.forceActiveFocus(); else menu.forceActiveFocus()
     }
-    function closeMenu(mouse) { if (menuOwner) { const o = menuOwner; menuOwner = null; if (mouse) contentItem.forceActiveFocus(); else o.forceActiveFocus() } }      // (after a click, Space plays again)
+    function noFocus() { const o = activeFocusItem; if (o && o !== contentItem) o.focus = false }      // the keys belong to the player again (contentItem.forceActiveFocus() would give them back to o)
+    function gone(o) { if (!o.visible) o.focus = false }                      // a control that isn't there any more would still hear the keys
+    function closeMenu(mouse) { if (menuOwner) { const o = menuOwner; menuOwner = null; if (mouse || !o.visible) noFocus(); else o.forceActiveFocus() } }      // (after a click, Space plays again)
     TextMetrics { id: tm; font.family: Theme.font; font.pixelSize: 15 }
 
     Shortcut { sequence: "Space"; enabled: root.keysFree && !root.onControl; onActivated: Player.toggle() }
@@ -213,7 +215,7 @@ Window {
             id: transport; x: main.pad; width: parent.width - 2 * x; height: 48; anchors.bottom: line.top
             Row {
                 id: left; spacing: 8; x: -8; height: parent.height
-                readonly property bool room: root.fixing || implicitWidth + (sound.visible ? 0 : sound.width + 8) + acts.width + 8 < transport.width
+                readonly property bool room: { let n = sound.width + acts.width + 8; for (const c of children) if (c !== sound && c.visible) n += c.width + spacing; return root.fixing || n < transport.width }      // (not from the row's own width: that changes with the slider)
                 Btn { visible: !Render.live; icon: Player.playing ? "pause" : "play"; quiet: true; hint: Player.playing ? "Pause (Space)" : "Play (Space)"; anchors.verticalCenter: parent.verticalCenter; onClicked: Player.toggle() }
                 Label { text: App.isOpen ? App.timeAt(Player.frame) : ""; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 28; font.weight: Font.Light; font.features: { "tnum": 1 } leftPadding: Render.live ? 8 : 0 }
                 Label { text: App.durationText; color: Theme.dim; anchors.verticalCenter: parent.verticalCenter; topPadding: 8; rightPadding: 12; font.pixelSize: 15 }
@@ -340,18 +342,18 @@ Window {
     Ask {
         id: leaving; title: "A render is running"; firm: root.rd.state === "pausing"
         text: root.rd.state === "pausing" ? "Pausing..." : "It can keep going without this window. Open the app again to see its progress."
-        Btn { text: "Cancel"; quiet: true; active: root.rd.state !== "pausing"; onClicked: leaving.visible = false }
-        Btn { text: "Pause and close"; active: root.rd.state !== "pausing"; onClicked: Render.closing("pause") }
-        Btn { visible: root.rd.state === "running"; text: "Keep rendering"; primary: true; onClicked: Render.closing("keep") }
+        Btn { anchors.verticalCenter: parent.verticalCenter; text: "Cancel"; quiet: true; active: root.rd.state !== "pausing"; onClicked: leaving.visible = false }
+        Btn { anchors.verticalCenter: parent.verticalCenter; text: "Pause and close"; active: root.rd.state !== "pausing"; onClicked: Render.closing("pause") }
+        Btn { anchors.verticalCenter: parent.verticalCenter; visible: root.rd.state === "running"; text: "Keep rendering"; primary: true; onClicked: Render.closing("keep") }
     }
 
     // ------------------------------------------------------------ closing with work on a video
     Ask {
         id: saving; property string what; title: "Save your work?"
         text: what + (Fixer.strip.state === "ready" ? " " + Fixer.strip.text + "." : "") + "\nThis won't delete the original or finished videos."
-        Btn { text: "Cancel"; quiet: true; onClicked: saving.visible = false }
-        Btn { text: "Delete work"; onClicked: { root.quitting = root.deleting = true; root.close() } }
-        Btn { id: saveBtn; text: "Save"; primary: true; onClicked: { root.quitting = true; root.close() } }
+        Btn { anchors.verticalCenter: parent.verticalCenter; text: "Cancel"; quiet: true; onClicked: saving.visible = false }
+        Btn { anchors.verticalCenter: parent.verticalCenter; text: "Delete work"; onClicked: { root.quitting = root.deleting = true; root.close() } }
+        Btn { anchors.verticalCenter: parent.verticalCenter; id: saveBtn; text: "Save"; primary: true; onClicked: { root.quitting = true; root.close() } }
     }
 
     // ------------------------------------------------------------ the choices of a setting

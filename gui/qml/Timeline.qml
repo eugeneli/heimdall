@@ -64,7 +64,7 @@ Item {
     Rectangle { width: 3; radius: 1.5; y: -5; height: t.barY + 19; color: "#ffffff"; x: Math.max(0, Math.min(t.width - 3, Player.frame / t.span * t.width - 1.5)) }
     MouseArea {
         enabled: !Render.live; width: parent.width; y: -4; height: t.barY + 13; hoverEnabled: true; preventStealing: true
-        onPressed: e => { t.resume = Player.playing; root.contentItem.forceActiveFocus(); Player.goto(t.frameAt(e.x), true) }
+        onPressed: e => { t.resume = Player.playing; root.noFocus(); Player.goto(t.frameAt(e.x), true) }
         onPositionChanged: e => { t.hoverX = e.x; if (pressed) Player.goto(t.frameAt(e.x), true) }
         onReleased: e => { Player.goto(t.frameAt(e.x), false); if (t.resume) Player.play() }
         onExited: t.hoverX = -1
@@ -79,7 +79,7 @@ Item {
         MouseArea {
             enabled: !Render.locked; anchors.fill: parent; anchors.margins: -5; preventStealing: true; cursorShape: Qt.SizeHorCursor
             function move(e) { const f = t.frameAt(mapToItem(t, e.x, 0).x); g.at = g.side < 0 ? Math.min(f, App.partInfo.hi - 1) : Math.max(f, App.partInfo.lo); Player.goto(g.at, true) }
-            onPressed: root.contentItem.forceActiveFocus()
+            onPressed: root.noFocus()
             onPositionChanged: e => move(e)
             onReleased: { if (g.at >= 0) { Player.goto(g.at, false); App.setPart(g.side) } g.at = -1 }
             onCanceled: g.at = -1

@@ -16,7 +16,7 @@ Rectangle {
     MouseArea {
         anchors.fill: parent; cursorShape: root.zoom > 1 ? (pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor) : Qt.ArrowCursor
         property real lx; property real ly
-        onPressed: e => { lx = e.x; ly = e.y; root.contentItem.forceActiveFocus() }
+        onPressed: e => { lx = e.x; ly = e.y; root.noFocus() }
         onPositionChanged: e => { root.look(root.cx - (e.x - lx) / p.width / root.zoom, root.cy - (e.y - ly) / p.height / root.zoom, root.zoom); lx = e.x; ly = e.y }
         onDoubleClicked: root.look(.5, .5, 1)
         onWheel: e => {                                                      // the point under the pointer stays where it is

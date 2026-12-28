@@ -4,6 +4,7 @@ import QtQuick
 Item {
     id: v; width: 76; height: 32; activeFocusOnTab: true
     readonly property bool isControl: true
+    onVisibleChanged: root.gone(this)
     readonly property real level: Player.muted ? 0 : Player.volume
     readonly property string percent: Math.round(level * 100) + "%"
     function at(x) { return (x - 6) / (width - 12) }
