@@ -138,7 +138,7 @@ class Engine:
     WHOLE = 300                                    # frames: a longer shot is only searched for faces around the preview
 
     def shot_faces(self, src, n, a, b, s, cuts, plan, width, small, work, run):
-        """Mac: faces are tracked over the whole shot (a long one: 100 frames around the preview, at least 50; 25 are too few), as in the full render: a face found later is
+        """faces are tracked over the whole shot (a long one: 100 frames around the preview, at least 50; 25 are too few), as in the full render: a face found later is
         followed back, one that is there already keeps its track. Returns (weights, [first, end) of the shot that was looked at)"""
         import numpy as np, recavsr_util as U; from concurrent.futures import ThreadPoolExecutor
         self.say("faces"); FX = self.FX; limit = FX.LO if small else 0; e = min([c for c in cuts if c >= b] + [n]); skip = np.zeros(n, bool)
@@ -149,14 +149,14 @@ class Engine:
         d = work / f"shot_{lo}_{hi}_{limit}"; d.mkdir(exist_ok=True); U.drop_broken(d)
         with ThreadPoolExecutor(1) as ex:                                      # both at once: one needs the CPU, the other the GPU
             scan = ex.submit(FX._scan_dense, src, n, skip, lo, hi, d)
-            if small: self.heads(src, *near(200, 250), work.parent)            # (this one mostly takes time to start, so it goes further)
+            if MAC and small: self.heads(src, *near(200, 250), work.parent)    # (this one mostly takes time to start, so it goes further; next to the model there is no room for it on an NVIDIA card)
             scan.result()
         W = FX.segment_weights(src, n, skip, lo, hi, [c for c in cuts if lo < c < hi], width, d, False)
         T = [t for t in json.loads((d / f"tilted_{lo}_{hi}.json").read_text()) if t[0] - 8 < b and t[1] + 8 >= a]
         (run / f"tilted_{a}_{b}.json").write_text(json.dumps(T)); return {k: v for k, v in W.items() if a <= k < b}, (lo, hi)
 
     def whole_shots(self, src, wh, a, s, cuts, n):
-        """Mac: the steadiness threshold of a shot comes from its first 256 frames, as in the full render, also where the preview has only a part of them"""
+        """the steadiness threshold of a shot comes from its first 256 frames, as in the full render, also where the preview has only a part of them"""
         old, H, torch = self.R.sl_median, self.H, self.torch
 
         def median(rt, store, lo, hi):
@@ -296,8 +296,8 @@ class Engine:
         e = min([c for c in cuts if c > f0] + [n])
         if a > s and (f0 - a < OV or e - a < 96): a -= HF.PIECE                # still inside the crossfade / last piece joined to the one before
         late = max(0, f0 - a - RUN_UP[self.skip]) // 8 * 8 if MAC else 0; a += late      # Mac: start later in the piece, on its grid of 8 frames
-        last = min([c for c in cuts if c >= f1] + [n])                         # 9 more frames: StaticLock looks ahead
-        la = 11 if MAC else 9                                                  # (Mac: exact with a moving camera too, 7 for StaticLock and 4 for the moving lock)
+        last = min([c for c in cuts if c >= f1] + [n])
+        la = 11                                                                # more frames: StaticLock looks 7 ahead, the moving lock 4
         b = min(last, a + 21 + -(-max(0, f1 + la - a - 21) // 8) * 8); more = 0
         # the frames shown are chosen, made and rendered as in the full render: that depends on a few after them
         if self.skip:
@@ -309,7 +309,7 @@ class Engine:
         W, plan, skip = {}, None, np.zeros(n, bool); a_s = [x for x in [s] + [c for c in cuts if c > s] if x < b]; ends = [c for c in cuts if c >= b][:1] or [n]
         edges = a_s + ends
         known = HF.cache_file(work.parent, src); upright = None
-        if MAC and (small or S["tilted"] == "on") and m.get("cuts") is not None and known.exists():
+        if (small or S["tilted"] == "on") and m.get("cuts") is not None and known.exists():
             plan = HF.pieces([0] + m["cuts"] + [n], json.loads(known.read_text()), FX.LO - 2 if small else 0); run = work / f"run_{a}_{b}"; run.mkdir(exist_ok=True)
             W, upright = self.shot_faces(src, n, a, b, s, m["cuts"], plan, info["width"], small, work, run)
         elif small or S["tilted"] == "on":
@@ -359,7 +359,7 @@ class Engine:
 
         self.R.Writer, H.Reader = Writer, Reader; self.say("upscaling", 0, total); stats = run / "stats.json"; t = time.time()
         part = Path(str(out) + ".part.mp4"); median = self.R.sl_median
-        if MAC: self.R.sl_median = self.whole_shots(src, (info["width"], info["height"]), a, s, cuts, n)
+        self.R.sl_median = self.whole_shots(src, (info["width"], info["height"]), a, s, cuts, n)
         try:
             H.render_segment(self.rt, args, info, self.R.settings(), dict(cuts=inner, frames=n), plan, a, b, out, stats)
         except BaseException:

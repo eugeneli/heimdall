@@ -204,15 +204,15 @@ def render_segment(rt, a, info, ra, info_scan, plan, A, B, out, stats):
         keep = None if a.keep_detail == "off" else KD.Detail(torch, rt.F, fix.blur, a.keep_detail, wh[::-1], rt.lw)
         tf = Path(a.face_dir) / f"tilted_{A}_{B}.json" if a.face_dir else None
         if a.tilted == "upright" and tf is not None and tf.exists() and json.loads(tf.read_text()):
-            import hybrid_upright as HU
+            import hybrid_upright as HU; x0, x1 = getattr(a, "upright", None) or (A, B)      # a preview: faces that are there before and after it
             def rd(f0, k):
                 r = Reader(a.input, f0, k, wh, torch)
                 for _ in range(k): yield r.get()
-            up = HU.build(rt, FC, json.loads(tf.read_text()), rd, A, B, info_scan["cuts"], wh, size, HF.PIECE, OV, WARM, say, eh * ew,
+            up = HU.build(rt, FC, json.loads(tf.read_text()), rd, x0, x1, info_scan["cuts"], wh, size, HF.PIECE, OV, WARM, say, eh * ew,
                           a.tilted_max, a.tilted_zero)
             gc.collect(); torch.cuda.empty_cache()
             if up is not None:
-                post.pre_hook = up
+                post.pre_hook = lambda k, f: up(k + A - x0, f)
         S = lambda i: store.s_frame(i).float().div_(127.5).sub_(1)
 
         def emit(g, x, p):                       # g: source frame, x: finished (3,H,W) frame of piece p
