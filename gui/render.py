@@ -64,7 +64,9 @@ class Render(QObject):
         if self.state in ACTIVE + ("paused",) or not a.canPreview or a.job or a.fixer.state or a.fixer.p: return
         if a.project.get("review"): a.notice("engine", "Keep or undo the last change to the video first."); return
         if a.index.pts is None: a.notice("engine", "Still reading the file. Try again in a moment."); return
-        src = Path(a.path); out = a.save_dialog(self.window, src.with_name(src.stem + "_upscaled" + a.part_name() + ".mp4"))
+        src = Path(a.path); f = src.with_name(src.stem + "_upscaled" + a.part_name() + ".mp4"); stem, k = f.stem, 2
+        while f.exists(): f = f.with_name(f"{stem} ({k}).mp4"); k += 1
+        out = a.save_dialog(self.window, f)
         if out: self.begin(out)
 
     def begin(self, out):
@@ -87,13 +89,13 @@ class Render(QObject):
         ahead = round(min(.25, max(.02, 60 / (60 + sec))), 3)                  # the bar's share for what comes before the first frame (about a minute)
         a.project["render"] = dict(part, ahead=ahead, id=f"{int(time.time())}", file=a.src, out=str(out), size=e, source=list(a.source()),
                                    settings=st, tested=real, label="Full render, " + a._label(e), asked=a._signature())
-        (self.dir / "render_status.json").unlink(missing_ok=True); a.dismiss("fixes"); a.fixer.begin_render(st["output"], lo, hi); a.save(); self.resume()
+        (self.dir / "render_status.json").unlink(missing_ok=True); a.fixer.begin_render(a._signature(), lo, hi); a.save(); self.resume()
 
     @Slot()
     def resume(self):
         a = self.app
         if self.busy() or a.job or a.fixer.state: return
-        a.dismiss("engine"); a.fixer.left_out(self.spec()["settings"]["output"], *self.stretch()); a.player.pause()
+        a.dismiss("engine"); a.fixer.take_previews(self.spec()["asked"], *self.stretch(), True); a.player.pause()
         self.state, self.st = "waiting", {}; self.poll.start(); self._poll(); a.settingsChanged.emit()
 
     def _launch(self):
@@ -127,7 +129,7 @@ class Render(QObject):
         w = self.st.get("work") or self._work() or self.spec().get("work", "")
         self._sweep(w, "*")
         for f in ("render_status.json", "render.json"): (self.dir / f).unlink(missing_ok=True)
-        lo, hi = self.stretch(); self.app.project.pop("render", None); self._unshelve(lo, hi); self.state, self.st = "", {}
+        self.app.fixer.given_up(); lo, hi = self.stretch(); self.app.project.pop("render", None); self._unshelve(lo, hi); self.state, self.st = "", {}
         self._look(True); self.app.save(); self.changed.emit(); self.app.settingsChanged.emit()
 
     @Slot()

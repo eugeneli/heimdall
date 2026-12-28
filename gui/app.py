@@ -327,6 +327,8 @@ class App(QObject):
         p = self.project = p or {}
         p.setdefault("version", 1); p.setdefault("settings", {}); p["source"] = dict(path=path, size=st.st_size, mtime_ns=st.st_mtime_ns)
         p["previews"] = [x for x in p.get("previews", []) if (self.dir / x["file"]).exists()]
+        if "picks" not in p:                                                 # from before previews went into the video: a finished one is without them
+            p["picks"] = 0; [x.update(hidden=True) for x in p["previews"] if not x.get("fix")]
         if not (d / "project_damaged.json").exists():
             if whole: self._tidy()
         elif not whole:                                                      # the files of the damaged project stay, so new ones need other names
@@ -720,7 +722,7 @@ class App(QObject):
 
     def _settings_moved(self):
         self._check_size(); self._find_spots()
-        self.save_timer.start(); self.settingsChanged.emit(); self._pick(None); self.player.refresh()
+        self.save_timer.start(); self.settingsChanged.emit(); self._flip_was = self._flip(); self.previewsChanged.emit(); self.player.refresh()
 
     # ---- only a part of the video
     def part(self):
@@ -738,7 +740,7 @@ class App(QObject):
         elif side > 0: hi = f + 1; lo = lo if lo < hi else 0
         if not side or hi - lo >= n: self.project.pop("part", None)
         else: self.project["part"] = [lo, hi]
-        self.save_timer.start(); self.settingsChanged.emit()
+        self.save_timer.start(); self.settingsChanged.emit(); self.previewsChanged.emit()
 
     def _part_times(self):
         """where the part starts and ends, with hundredths if it is shorter than 10 seconds"""
@@ -851,12 +853,21 @@ class App(QObject):
         return [p for p in ([] if new else self.project.get("previews", []) + self.render.older) + self.render.parts if p["lo"] <= f < p["hi"]]
 
     def _shown(self, f):
-        """the preview for frame f: the one picked with the flip buttons, else the newest with today's settings, else the newest"""
-        L = self._covering(f)
-        if not L: return None
-        sig = self._signature(); names = {p["file"]: p for p in L}; fixes = [x["id"] for x in self.fixer.fixes if not x["undo"]]
-        fixed = next((p for p in reversed(L) if p.get("fix") and p["fix"] in fixes), None)
-        return names.get(self.project.get("picked")) or fixed or next((p for p in reversed(L) if p["asked"] == sig), L[-1])
+        """what the player shows at frame f, and what a render puts there: the preview or fix made or picked last, else a part of a render"""
+        L = self._covering(f); P = [p for p in L if self.own(p) and self.live(p)]
+        if P: return max(reversed(P), key=lambda p: p.get("pick", 0))
+        return next((p for p in L if p["file"] == self.project.get("picked")), L[-1] if L else None)
+
+    def own(self, p):
+        """a preview or a fix, not a part of a render"""
+        return not Path(p["file"]).is_absolute()
+
+    def live(self, p):
+        """not passed over for the rendered video, while that is there"""
+        if p.get("fix") and any(x["id"] == p["fix"] and x["undo"] for x in self.fixer.fixes): return False
+        return not p.get("hidden") or not any(q["lo"] <= p["lo"] and p["hi"] <= q["hi"] for q in self.render.older + self.render.parts)
+
+    def next_pick(self): n = self.project["picks"] = self.project.get("picks", 0) + 1; return n
 
     def _preview_clip(self, f):
         p = self._shown(f)
@@ -874,12 +885,17 @@ class App(QObject):
         if self.info: self._find_spots(); self._flip_was = self._flip(); self.previewsChanged.emit(); self.player.refresh()
 
     def _pick(self, name):
-        self.project["picked"] = name; self.save_timer.start(); self._flip_was = self._flip(); self.previewsChanged.emit()
+        L = self._covering(self.player.target); p = next((p for p in self.project["previews"] if p["file"] == name), None)
+        if p: p["pick"] = self.next_pick(); p.pop("hidden", None)
+        else:
+            self.project["picked"] = name
+            for q in L if name else []: self.own(q) and q.update(hidden=True)
+        self.save_timer.start(); self._flip_was = self._flip(); self.previewsChanged.emit()
 
     def _flip(self):
         p = self._shown(self.player.target) if self.info else None
-        if p is None: return dict(count=0, pos=0, text="")
-        L = self._covering(self.player.target); return dict(count=len(L), pos=L.index(p) + 1, text=p["label"])
+        if p is None: return dict(count=0, pos=0, text="", own=False)
+        L = self._covering(self.player.target); return dict(count=len(L), pos=L.index(p) + 1, text=p["label"], own=self.own(p) and not p.get("fix"))
 
     def _marks(self):
         out = []
@@ -898,6 +914,24 @@ class App(QObject):
         self._pick(L[(s["pos"] - 1 + step) % len(L)]["file"])
         if self.player.playing: self.player._restart(self.player.target)
         else: self.player.refresh()
+
+    @Slot()
+    def removePreview(self):
+        """forget the preview on screen"""
+        p = self._shown(self.player.target) if self.info else None
+        if p is None or not self.own(p) or p.get("fix") or self.job or self.render.busy() or self.fixer.state or self.fixer.p: return
+        self.project["previews"].remove(p); self.clips.pop(p["file"], None); self.fixer._delete(self.dir / p["file"])
+        self._parts_moved(); self.save()
+
+    def _render_hint(self):
+        """on the Render button: which part, and what goes in as it is"""
+        if not self.info: return ""
+        lo, hi = self.part(); F = [x["version"] == "preview" for x in self.fixer.fixes if not x["undo"] and not x.get("preview") and x["lo"] < hi and x["hi"] > lo]; k = F.count(False)
+        n = len(self.fixer.edits(self._signature(), lo, hi)) + F.count(True)
+        L = [f"{c} {w}{'' if c == 1 else p}" for c, w, p in ((n, "preview", "s"), (k, "fix", "es")) if c]
+        return "\n".join([x for x in (self._part_info()["text"], "Includes " + " and ".join(L) if L else "") if x])
+
+    renderHint = Property(str, _render_hint, notify=previewsChanged)
 
     def _label(self, size):
         """what tells this preview from the others: its AI size and the settings that differ from automatic"""
@@ -920,7 +954,7 @@ class App(QObject):
         self._begin_job(sizes[0], then, file=name, label=self._label(sizes[0]), asked=dict(st)); st.pop("size")
         self.engine.send(cmd="preview", id=self.job["id"], file=self.src, index=str(self.dir / "index.npy"), cuts=self.cuts, start=start, frames=n,
                          memory_gb=S.hard_cap(self.gpu["name"], self.gpu["total"], self.limit()),
-                         sizes=sizes, settings=st, work=str(self.dir / "work"), out=str(self.dir / name), learned=self.learned())
+                         sizes=sizes, settings=st, crf=10, work=str(self.dir / "work"), out=str(self.dir / name), learned=self.learned())
 
     def _engine_job(self, m, size, then):
         """another command for the engine; then(ok, its last message)"""

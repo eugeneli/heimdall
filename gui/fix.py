@@ -10,7 +10,7 @@ from live import read_json
 from player import Side
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMES = dict(original="Original", current="Current", upright="Upright", span="SPAN", bicubic="Bicubic")
+NAMES = dict(original="Original", current="Current", upright="Upright", span="SPAN", bicubic="Bicubic", preview="Preview")
 LENGTHS = [(1, "1 s"), (5, "5 s"), (15, "15 s"), (60, "Shot")]          # a whole shot: at most a minute
 LEAST = 12                                          # frames
 
@@ -101,7 +101,7 @@ class Fixer(QObject):
         self.made, self.picked, self.part = {}, 0, 0.0
         self.look = QTimer(self); self.look.setSingleShot(True); self.look.setInterval(350); self.look.timeout.connect(self._faces)
         self.listChanged.connect(self.hereChanged); self.was = None; app.player.frameChanged.connect(self._moved)
-        app.previewsChanged.connect(self.stripChanged); app.render.changed.connect(self.stripChanged)
+        app.previewsChanged.connect(self.stripChanged); app.previewsChanged.connect(self.hereChanged); app.render.changed.connect(self.stripChanged)
 
     @property
     def fixes(self): return self.app.project.setdefault("fixes", [])
@@ -266,14 +266,22 @@ class Fixer(QObject):
                         if s.state == "draw" and not s.keys and not s.whole_ else [], notify=boxChanged)
 
     # ============================================================ making the versions
+    def _on_screen(self):
+        """the preview, or the part of the render, that is shown in this range"""
+        a = self.app; p = a._shown(min(max(a.player.target, self.lo), self.hi - 1)); return None if p in a.render.older else p
+
     def _asked(self):
-        """the settings the fixed video has: those of a paused render of these frames (its size stays, whatever the memory limit is now), else today's"""
+        """the settings the fixed video has: those of the preview on screen, else those of a paused render of these frames (its size stays, whatever the memory limit is now), else today's"""
+        p = self._on_screen()
+        if p and self.app.own(p): return p["asked"]
         r = self.app.render; s = r.spec(); lo, hi = r.stretch() if s else (0, 0)
         return s["asked"] if s and not s.get("finished") and lo <= self.lo and self.hi <= hi else self.app._signature()
 
     def _base(self):
-        """the file that shows this stretch as it is now: the finished video, a finished part, a preview with today's settings"""
-        a, r = self.app, self.app.render; done = self._render().get("finished") and r.parts; now = None if done else self._asked()
+        """the file that shows this stretch as it is now: what is on screen, the finished video, a finished part, a preview with the same settings"""
+        a, r = self.app, self.app.render; p = self._on_screen()
+        if p and p["lo"] <= self.lo and p["hi"] >= self.hi: return p
+        done = self._render().get("finished") and r.parts and not (p and a.own(p)); now = None if done else self._asked()
         L = r.parts if done else [p for p in a.project["previews"] if p["asked"] == now] + r.parts
         return next((p for p in reversed(L) if p["lo"] <= self.lo and p["hi"] >= self.hi and list(p["asked"]["output"]) == list(self.out())), None)
 
@@ -288,9 +296,6 @@ class Fixer(QObject):
     def _shown(self, ok):
         """the preview this fix needs is ready, or not"""
         b = self._base() if ok else None
-        # at a smaller AI size
-        if b is None and ok:
-            b = next((p for p in reversed(self.app.project["previews"]) if p["lo"] <= self.lo and p["hi"] >= self.hi), None)
         if b is None: self.state = "draw"; self.changed.emit(); self.boxChanged.emit(); return
         self._send(b)
 
@@ -301,7 +306,7 @@ class Fixer(QObject):
         if self.whole_: P = [[i["w"] / 2, i["h"] / 2, i["w"], i["h"]]] * (self.hi - self.lo)
         else: P = [[v * k for v, k in zip(p, r)] for p in self.path]
         E = [0] + [c for c in a.cuts or []] + [i["frames"]]
-        s = self._render().get("settings"); st = {k: (s or {}).get(k, a.value(k)) for k in PREVIEW_KEYS}; st["output"] = b["asked"]["output"]
+        s = self._render().get("settings"); st = {k: b["asked"].get(k, (s or {}).get(k, a.value(k))) for k in PREVIEW_KEYS}; st["output"] = b["asked"]["output"]
         self.made = dict(id=id, base=b, lo=self.lo, hi=self.hi, asked=b["asked"], remake=remake); f = Path(b["file"]); f = f if f.is_absolute() else a.dir / f
         job = dict(cmd="fix", file=a.src, index=str(a.dir / "index.npy"), total=i["frames"], lo=self.lo, hi=self.hi, path=P, whole=self.whole_,
                    edges=[x for x in E if x in (self.lo, self.hi)], base=dict(file=str(f), first=b["first"]),
@@ -344,7 +349,7 @@ class Fixer(QObject):
         self._same(self.folder(x["id"]) / f"full_{x['version']}.mp4", a.dir / name); x["made"] = int(time.time()); self.fixes.append(x)
         a.project["previews"].append(dict(file=name, first=x["lo"], lo=x["lo"], hi=x["hi"], fps=[f.numerator, f.denominator],
                                           size=x["asked"]["size"], asked=x["asked"], label="Fixed: " + NAMES[x["version"]], fix=x["id"],
-                                          made=x["made"]))
+                                          made=x["made"], pick=a.next_pick()))
 
     @staticmethod
     def _same(old, new):
@@ -354,7 +359,7 @@ class Fixer(QObject):
 
     def _taken(self):
         a, m = self.app, self.made
-        a.project["to_fix"] = [x for x in a.project.get("to_fix", []) if not m["lo"] <= x < m["hi"]]; a._pick(None); a.save(); self._end()
+        a.project["to_fix"] = [x for x in a.project.get("to_fix", []) if not m["lo"] <= x < m["hi"]]; a.save(); self._end()
         a._find_spots(); a.spotsChanged.emit(); self.listChanged.emit(); a.previewsChanged.emit(); a.player.refresh()
 
     # ============================================================ the comparison of an earlier fix once more
@@ -445,12 +450,12 @@ class Fixer(QObject):
         a = self.app; self.fixes[:] = [x for x in self.fixes if x["id"] != f["id"]]; self._no_preview(f); self._drop(f["id"]); a.save()
 
     def _no_preview(self, f):
-        a = self.app; L = [p for p in a.project["previews"] if p.get("fix") == f["id"]]
+        a = self.app; L = [p for p in a.project["previews"] if p.get("fix") == f["id"] or p["file"] == f.get("preview")]
         a.project["previews"] = [p for p in a.project["previews"] if p not in L]; a.previewsChanged.emit(); a.player.refresh()
         for p in L: a.clips.pop(p["file"], None); self._delete(a.dir / p["file"])
 
     # ============================================================ the list of fixes
-    def _at(self, f): return next((x for x in reversed(self.fixes) if x["lo"] <= f < x["hi"]), None)
+    def _at(self, f): return next((x for x in reversed(self.fixes) if x["lo"] <= f < x["hi"] and not x.get("preview")), None)
 
     def _seen(self):
         """the fix or the kept comparison on screen"""
@@ -464,11 +469,12 @@ class Fixer(QObject):
 
     def _info_here(self):
         x = self._at(self.app.player.target) if self.app.info else None
-        if x is None: return dict(ok=False, text="", undo=False)
-        return dict(ok=True, text=f"Fixed: {NAMES[x['version']]}" + (" (to undo)" if x["undo"] else ""), undo=x["undo"])
+        p = self.app._shown(self.app.player.target) if x else None                  # a preview on top of it hides the fix
+        if x is None or p and self.app.own(p) and not p.get("fix"): return dict(ok=False, text="", undo=False)
+        return dict(ok=True, text=("" if x["version"] == "preview" else "Fixed: ") + NAMES[x["version"]] + (" (to undo)" if x["undo"] else ""), undo=x["undo"])
 
     here = Property("QVariantMap", _info_here, notify=hereChanged)
-    marks = Property("QVariantList", lambda s: [dict(lo=x["lo"], hi=x["hi"]) for x in s.fixes if not x["undo"]] if s.app.info else [], notify=listChanged)
+    marks = Property("QVariantList", lambda s: [dict(lo=x["lo"], hi=x["hi"]) for x in s.fixes if not x["undo"] and x["version"] != "preview"] if s.app.info else [], notify=listChanged)
 
     @Slot()
     def remove(self):
@@ -489,54 +495,100 @@ class Fixer(QObject):
         self.app.notice("engine", "This fix is in an earlier finished part. Render that part again to change it."); return True
 
     # ============================================================ with a full render
-    def for_render(self, size, lo, hi):
-        return [dict(folder=str(self.folder(x["id"])), version=x["version"], undo=x["undo"], id=x["id"]) for x in self.fixes
-                if list(x["out"]) == list(size) and x["lo"] < hi and x["hi"] > lo]
+    # A preview goes into a video as a fix of the whole picture. Its entry in the list has the preview's file under "preview" until the
+    # video is finished; from then on it is a fix like the others.
+    def edits(self, asked, lo, hi):
+        """the previews that frames [lo, hi) of a video with these settings need to look as in the player, in the order they go in"""
+        a = self.app; P = a.project["previews"]; picks = {p["fix"]: p.get("pick", 0) for p in P if p.get("fix")}; out = []
+        F = [(0 if x["applied"] else picks.get(x["id"], 0), x) for x in self.fixes if not x["undo"] and not x.get("preview")]
+        inside = {x["preview"]: x["pick"] for x in self.fixes if x.get("preview") and not x["undo"]} if a.render.state == "paused" else {}
+        L = [p for p in sorted(P, key=lambda p: p.get("pick", 0)) if not p.get("fix") and p["hi"] - p["lo"] >= 2 and p["lo"] < hi and p["hi"] > lo
+             and (a.live(p) or inside.get(p["file"]) == p.get("pick", 0))]
+        for i, p in enumerate(L):
+            k = p.get("pick", 0)
+            if any(q["lo"] <= p["lo"] and p["hi"] <= q["hi"] for q in L[i + 1:]): continue      # nothing of it can be seen
+            # one with the video's own settings is only needed to cover something else
+            if p["asked"] != asked or any(x["lo"] < p["hi"] and x["hi"] > p["lo"] for x in out + [x for n, x in F if n <= k]): out.append(p)
+        return out
 
-    def begin_render(self, size, lo, hi):
+    def _enter(self, p):
+        """a preview becomes a fix of the whole picture"""
+        a = self.app; n = a.project["fix_count"] = a.project.get("fix_count", 0) + 1; id = f"fix_{n:04d}"; d = self.folder(id); d.mkdir(parents=True, exist_ok=True)
+        w, h = p["asked"]["output"]; E = [0, a.info["frames"], *(a.cuts or [])]
+        (d / "fix.json").write_text(json.dumps(dict(lo=p["lo"], hi=p["hi"], first=p["first"], out=[w, h], region=[0, 0, w, h], feather=0, whole=True,
+                                                    fade=[p["lo"] not in E, p["hi"] not in E], path=[[w / 2, h / 2, w, h]] * (p["hi"] - p["lo"]))), encoding="utf8")
+        self._same(a.dir / p["file"], d / "raw_preview.mp4")
+        self.fixes.append(dict(id=id, lo=p["lo"], hi=p["hi"], version="preview", out=[w, h], applied=False, undo=False, asked=p["asked"], preview=p["file"], pick=p.get("pick", 0)))
+
+    def take_previews(self, asked, lo, hi, started=False):
+        """the list of fixes gets the previews of today; started: the video may have earlier ones in it, which then have to come out"""
+        L = self.edits(asked, lo, hi)
+        for x in [x for x in self.fixes if x.get("preview")]:
+            p = next((p for p in L if p["file"] == x["preview"] and p.get("pick", 0) == x["pick"]), None)
+            if p: L.remove(p); x["undo"] = False
+            elif started: x["undo"] = True
+            else: self._leave(x)
+        for p in L: self._enter(p)
+        self.app.save()
+
+    def _leave(self, x): self.fixes.remove(x); self._drop(x["id"])
+
+    def given_up(self):
+        """the render was discarded: the previews wait for the next one"""
+        for x in [x for x in self.fixes if x.get("preview")]: self._leave(x)
+
+    def for_render(self, size, lo, hi):
+        return [dict(folder=str(self.folder(x["id"])), version=x["version"], undo=x["undo"], id=x["id"], out=list(size)) for x in self.fixes
+                if x["lo"] < hi and x["hi"] > lo]
+
+    def begin_render(self, asked, lo, hi):
         """a new render starts from nothing: what was taken back in its frames is gone, everything else there goes in"""
+        self.given_up(); self.take_previews(asked, lo, hi); picks = {p["fix"]: p.get("pick", 0) for p in self.app.project["previews"] if p.get("fix")}
+        self.fixes.sort(key=lambda x: 0 if x["applied"] else x["pick"] if x.get("preview") else picks.get(x["id"], 0))      # what is on top in the player goes in last
         L = [x for x in self.fixes if x["lo"] < hi and x["hi"] > lo]
         for x in [x for x in L if x["undo"]]: self._forget(x); L.remove(x)
         for x in L:
             x["applied"] = False
             for f in [*self.folder(x["id"]).glob("before_*.mp4"), *self.folder(x["id"]).glob("new_*.mp4")]: f.unlink(missing_ok=True)
-        self.left_out(size, lo, hi); self.listChanged.emit()
-
-    def left_out(self, size, lo, hi):
-        """says so if there are fixes that a render of [lo, hi) can't take"""
-        n = sum(list(x["out"]) != list(size) and not x["undo"] and x["lo"] < hi and x["hi"] > lo for x in self.fixes)
-        if n: self.app.notice("fixes", f"{n} fix{'' if n == 1 else 'es'} made for another output size will not be in this video.")
+        self.listChanged.emit()
 
     def rendered(self, ids):
         """a render finished with these fixes in it"""
         self._settle([x for x in self.fixes if x["id"] in ids], [x for x in self.fixes if x["undo"] and x["id"] not in ids])
 
-    def _settle(self, done, gone):
+    def _settle(self, done, gone, upto=None):
+        """upto: the last pick this video knows of. The video is what the player shows now in place of those previews"""
+        a = self.app; lo, hi = a.render.stretch()
         for x in gone: self._forget(x)
-        for x in done: x["applied"] = True; x["undo"] = False; self._no_preview(x)
+        for x in done: x["applied"] = True; x["undo"] = False; self._no_preview(x); x.pop("preview", None); x.pop("pick", None)
+        for p in a.project["previews"]:
+            if not p.get("fix") and p["lo"] < hi and p["hi"] > lo and (upto is None or p.get("pick", 0) <= upto): p["hidden"] = True
         self.app.save(); self.listChanged.emit(); self.stripChanged.emit()
 
     # ============================================================ into the finished file
     def _todo(self):
+        """fixes to put in or take out; for previews that aren't in the list yet, what edits() says"""
         r = self.app.render; s = r.spec()
         if not s.get("finished") or r.busy() or r.state == "paused" or not Path(s["out"]).exists(): return []
         lo, hi = r.stretch()
-        return [x for x in self.fixes if list(x["out"]) == list(s["settings"]["output"]) and x["applied"] == x["undo"] and x["lo"] < hi
-                and x["hi"] > lo]
+        return [x for x in self.fixes if x["applied"] == x["undo"] and x["lo"] < hi and x["hi"] > lo and not x.get("preview")] + self.edits(s["asked"], lo, hi)
 
     @Slot()
     def apply(self):
-        a = self.app; s = a.render.spec(); T = self._todo()
-        if not T or self.p or a.job or self.state or a.project.get("review"): return
+        a = self.app; s = a.render.spec()
+        if not self._todo() or self.p or a.job or self.state or a.project.get("review"): return
         from app import Process, write_json
+        lo, hi = a.render.stretch(); self.take_previews(s["asked"], lo, hi); T = [x for x in self.fixes if x["applied"] == x["undo"] and x["lo"] < hi and x["hi"] > lo]
+        picks = {p["fix"]: p.get("pick", 0) for p in a.project["previews"] if p.get("fix")}; T.sort(key=lambda x: x["pick"] if x.get("preview") else picks.get(x["id"], 0))
         undo = [x for x in T if x["undo"]]; out, again = X.unwind([x for x in self.fixes if x["applied"]], undo)
         ops = [dict(x, undo=True) for x in out] + [dict(x, undo=False) for x in again] + [x for x in T if not x["undo"]]
         old = Path(s["out"]); new = old.with_stem(old.stem + " (fixed)"); k = 2
         while new.exists(): new = old.with_stem(f"{old.stem} (fixed {k})"); k += 1
-        P = [dict(folder=str(self.folder(x["id"])), version=x["version"], undo=x["undo"], id=x["id"]) for x in ops]
+        self.fixes[:] = [x for x in self.fixes if x not in T or x["undo"]] + [x for x in T if not x["undo"]]      # (the list keeps the order they went in)
+        P = [dict(folder=str(self.folder(x["id"])), version=x["version"], undo=x["undo"], id=x["id"], out=s["settings"]["output"]) for x in ops]
         write_json(a.dir / "apply.json", dict(first=a.render.stretch()[0], source=a.src, folder=str(a.dir), rendered=str(old), out=str(new),
                                               codec=s["settings"]["format"], crf=s["settings"]["crf"], preset=s["preset"], patches=P))
-        self.going = dict(old=str(old), new=str(new), all=[x["id"] for x in ops], done=[x["id"] for x in T if not x["undo"]],
+        self.going = dict(picks=a.project.get("picks", 0), old=str(old), new=str(new), all=[x["id"] for x in ops], done=[x["id"] for x in T if not x["undo"]],
                           gone=[x["id"] for x in undo])
         self.part = 0.0; a.dismiss("engine"); self.p = Process([ROOT / "gui" / "fixes.py", a.dir / "apply.json"], a.dir / "fixes.log")
         self.p.message.connect(self._applied); self.stripChanged.emit()
@@ -600,7 +652,7 @@ class Fixer(QObject):
             try: X.accept(self.folder(i), keep)
             except OSError: pass
         a.render.spec()["out"] = str(old); self.swapping = False; a.save()
-        if keep: self._settle([x for x in self.fixes if x["id"] in r["done"]], [x for x in self.fixes if x["id"] in r["gone"]])
+        if keep: self._settle([x for x in self.fixes if x["id"] in r["done"]], [x for x in self.fixes if x["id"] in r["gone"]], r.get("picks"))
         a.render._look(True); a.player.right.pane.show(None); a.player.refresh(); self.stripChanged.emit()
 
     def _strip(self):

@@ -112,7 +112,7 @@ Window {
             id: hr2; enabled: !head.picking
             anchors.verticalCenter: parent.verticalCenter; anchors.right: caps.left; anchors.rightMargin: 12; spacing: 8
             Btn { visible: App.isOpen; icon: "settings"; hint: "Settings"; on: root.settingsOpen; onClicked: root.settingsOpen = !root.settingsOpen }
-            Btn { visible: App.isOpen && !Render.locked; text: App.partInfo.on ? "Render part" : "Render video"; hint: App.partInfo.text; primary: true; active: App.canPreview && !root.job.busy && !root.fixing && Fixer.strip.state !== "running" && Fixer.strip.state !== "review"; onClicked: Render.start() }
+            Btn { visible: App.isOpen && !Render.locked; text: App.partInfo.on ? "Render part" : "Render video"; hint: App.renderHint; primary: true; active: App.canPreview && !root.job.busy && !root.fixing && Fixer.strip.state !== "running" && Fixer.strip.state !== "review"; onClicked: Render.start() }
         }
         Rectangle { visible: App.isOpen && caps.visible; width: 1; height: 26; color: Theme.line; anchors { verticalCenter: parent.verticalCenter; right: caps.left; rightMargin: 4 } }
         Row {
@@ -198,16 +198,17 @@ Window {
                     }
                 }
                 Rectangle {                                                  // which preview this is, and the others of this spot
-                    visible: !up.none && !root.job.busy && !Render.live && !root.fixing; color: Theme.bg; radius: 6; height: 28; width: fr.implicitWidth + (App.flipInfo.count > 1 ? 8 : 20)
+                    visible: !up.none && !root.job.busy && !Render.live && !root.fixing; color: Theme.bg; radius: 6; height: 28; width: fr.implicitWidth + (App.flipInfo.count > 1 ? 8 : 20) - (rm.visible && App.flipInfo.count < 2 ? 6 : 0)
                     x: 9; anchors.bottom: parent.bottom; anchors.bottomMargin: 9
                     Row {
                         id: fr; anchors.centerIn: parent; spacing: 4
                         Btn { visible: App.flipInfo.count > 1; icon: "left"; quiet: true; implicitHeight: 24; implicitWidth: 24; hint: "Switch version (X)"; anchors.verticalCenter: parent.verticalCenter; onClicked: App.flip(-1) }
                         Label {
                             text: App.flipInfo.text + (App.flipInfo.count > 1 ? "   " + App.flipInfo.pos + " of " + App.flipInfo.count : "")
-                            font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; width: Math.min(implicitWidth, up.width - 90)
+                            font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; width: Math.min(implicitWidth, up.width - 118)
                         }
                         Btn { visible: App.flipInfo.count > 1; icon: "right"; quiet: true; implicitHeight: 24; implicitWidth: 24; hint: "Switch version (X)"; anchors.verticalCenter: parent.verticalCenter; onClicked: App.flip(1) }
+                        Btn { id: rm; visible: App.flipInfo.own && !root.going; icon: "close"; quiet: true; implicitHeight: 24; implicitWidth: 24; hint: "Remove preview"; anchors.verticalCenter: parent.verticalCenter; onClicked: App.removePreview() }
                     }
                 }
             }

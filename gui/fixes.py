@@ -34,7 +34,7 @@ def region_of(path, f, out):
 
 class Clip:
     """10-bit I420 pictures of a constant frame rate file by frame number; reading on is cheap, jumping seeks"""
-    def __init__(self, path, first=0): self.path, self.first, self.c, self.at, self.y = str(path), first, None, None, None
+    def __init__(self, path, first=0, size=None): self.path, self.first, self.size, self.c, self.at, self.y = str(path), first, size, None, None, None
 
     def get(self, i):
         import av
@@ -50,6 +50,7 @@ class Clip:
             n = round(float(f.pts * self.v.time_base * self.fps))
             if n >= k: break
         if n != k: raise RuntimeError(f"frame {k} of {self.path} can't be read ({n})")
+        if self.size and (f.width, f.height) != self.size: f = f.reformat(*self.size, interpolation="BICUBIC")
         self.at, self.y = k, f.to_ndarray(format="yuv420p10le"); return self.y
 
     def close(self):
@@ -106,16 +107,20 @@ def accept(folder, yes=True):
 
 
 class Patch:
-    """one fix in one version, ready to be blended into pictures"""
-    def __init__(self, folder, version, undo=False, id=None):
+    """one fix in one version, ready to be blended into pictures of the size out, whatever size it was made for"""
+    def __init__(self, folder, version, undo=False, id=None, out=None):
         d = json.loads((Path(folder) / "fix.json").read_text(encoding="utf8")); self.id, self.undo = id, undo
         self.lo, self.hi, self.out = d["lo"], d["hi"], tuple(d["out"])
         self.region, self.path, self.fade, self.f, self.whole = d["region"], np.array(d["path"], np.float32), d["fade"], d["feather"], d["whole"]
-        self.folder, self.version, self.rec = Path(folder), version, None
-        self.clip = Clip(self.folder / f"raw_{'current' if undo else version}.mp4", self.lo); self.before = []
+        if out and tuple(out) != self.out:
+            k = np.array([out[0] / self.out[0], out[1] / self.out[1]] * 2); x, y, w, h = (max(0, round(v * q / 2)) * 2 for v, q in zip(self.region, k))
+            x, y = min(x, out[0] - 2), min(y, out[1] - 2); self.region = [x, y, max(2, min(w, out[0] - x)), max(2, min(h, out[1] - y))]
+            self.path = (self.path * k).astype(np.float32); self.f = max(1, round(self.f * k[1])) if self.f else 0; self.out = tuple(out)
+        size = tuple(self.region[2:]); self.folder, self.version, self.rec = Path(folder), version, None
+        self.clip = Clip(self.folder / f"raw_{'current' if undo else version}.mp4", self.lo if undo else d.get("first", self.lo), size); self.before = []
         if undo:                                        # the newest first: after a crash some frames were done twice
             for f in sorted(self.folder.glob("before_*_*.mp4"), key=lambda f: -f.stat().st_mtime):
-                a, b = map(int, f.stem.split("_")[1:]); self.before.append((a, b, Clip(f, a)))
+                a, b = map(int, f.stem.split("_")[1:]); self.before.append((a, b, Clip(f, a, size)))
 
     def picture(self, i):
         for a, b, c in self.before:

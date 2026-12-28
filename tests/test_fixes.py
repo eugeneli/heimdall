@@ -63,4 +63,13 @@ with tempfile.TemporaryDirectory() as t:
     put(t / "AB.mp4", t / "2.mp4", ops("AB")); same(frames(t / "2.mp4"), orig, "both taken out")
     put(t / "AB.mp4", t / "3.mp4", ops("A")); same(frames(t / "3.mp4"), ob, "A taken out from under B"); X.accept(B)
     put(t / "3.mp4", t / "4.mp4", [(B, "span", True)]); same(frames(t / "4.mp4"), orig, "then B as well")
+    # a preview: the whole picture, from a file that starts 5 frames earlier, also into a video of another size
+    d = t / "P"; d.mkdir(); o = X.Out(d / "raw_preview.mp4", W, H, FPS, 4); [o.add(picture(i, 2)) for i in range(5, 40)]; o.close()
+    (d / "fix.json").write_text(json.dumps(dict(lo=10, hi=40, first=5, out=[W, H], region=[0, 0, W, H], feather=0, whole=True, fade=[False, True], path=[[W / 2, H / 2, W, H]] * 30)))
+    put(base, t / "p.mp4", [(d, "preview", False)]); got = frames(t / "p.mp4")
+    same(got[10:32], [picture(i, 2).astype(int) for i in range(10, 32)], "a preview"); same(got[:10] + got[40:], orig[:10] + orig[40:], "around it")
+    big = (W * 3 // 2, H * 3 // 2); y = np.full((big[1] * 3 // 2, big[0]), 300, np.uint16); p = X.Patch(d, "preview", out=big); p.blend(12, y, FPS); p.close(); checks += 1
+    assert abs(y[:big[1]].mean() - picture(12, 2)[:H].mean()) < 4 and abs(y[big[1]:].mean() - 572) < 4, "another size"
+    p = X.Patch(A, "span", out=big); m = p.mask(12); checks += 1
+    assert all(abs(q - 1.5 * r) <= 3 for q, r in zip(p.region, X.Patch(A, "span").region)) and m.shape == (p.region[3], p.region[2]) and m.max() > .3 and p.picture(12).shape == (p.region[3] * 3 // 2, p.region[2]), "a fix in another size"; p.close()
 print(f"fixes: {checks} checks passed")

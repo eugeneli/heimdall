@@ -90,7 +90,7 @@ class Full:
         self.put(notes=notes)
         self.scan, self.total, self.A, self.B, self.plan, self.segs, self.work = H.prepare(a, self.info, self.d, self.d)
         self.work.mkdir(exist_ok=True); (self.work / "plan.json").write_text(json.dumps(self.plan)); (self.work / "scan.json").write_text(json.dumps(self.scan))
-        P = [fixes.Patch(**p) for p in m.get("fixes", [])]; self.fixes = [p for p in P if p.out == tuple(S["output"])]
+        self.fixes = [fixes.Patch(**p) for p in m.get("fixes", [])]
         self.fixed = read_json(self.work / "fixes_done.json", {})                      # part -> ids of the fixes that are in it
         self.job = RR.Job(self.work, self.segs); self.med = {int(k): v for k, v in read_json(self.work / "medians.json", {}).items()}
         for f in [*self.work.glob("*.part.mp4"), *self.work.glob("last.mp4")]: f.unlink()
@@ -292,7 +292,7 @@ class Full:
             has = self.fixed.get(f.name, []); P = [p for p in self.fixes if p.lo < b and p.hi > a]
             undo = [p for p in P if p.undo and p.id in has]; new = [p for p in P if not p.undo and p.id not in has]
             if not undo and not new: continue
-            out_patches = lambda L: [p if p.undo else fixes.Patch(p.folder, p.version, True, p.id) for p in L]
+            out_patches = lambda L: [p if p.undo else fixes.Patch(p.folder, p.version, True, p.id, p.out) for p in L]
             self.put(stage="fixing", now=True); out, again = fixes.unwind([p for p in P if p.id in has], undo); t = self.work / "fix.part.mp4"
             fixes.splice(f, t, out_patches(out) + again + new, a, self.a.crf, self.a.preset, lambda d, n: self.checkpoint())
             if self.U.packets(t) != b - a: raise RuntimeError("a fixed part has the wrong length")

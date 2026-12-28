@@ -106,7 +106,7 @@ ok(sent[0] == (640, 480) and sent[1]["settings"]["output"] == [640, 480] and sen
 a.job = None; F.state = ""; a.engine = None; a.project["render"]["finished"] = 1; ok(F._asked() == s, "after the render: today's settings")
 a.project["render"].pop("finished")
 a.project["fixes"] = [dict(id="fix_0009", lo=0, hi=30, out=[1280, 960], undo=False, applied=False, version="span", asked=s, versions=[])]
-a.scanned = False; a.render.resume(); ok("fixes" in a.notices, "a fix that is left out is said"); a.render.state = "paused"
+a.scanned = False; a.render.resume(); L = F.for_render([640, 480], 0, 120); ok([(x["id"], x["out"]) for x in L] == [("fix_0009", [640, 480])], "a fix made for another output size goes in"); a.render.state = "paused"
 a.project["fixes"] = []
 
 # Keep while the file is in use: no other video in between, and nothing is touched after one was opened anyway
@@ -189,4 +189,23 @@ a.project["previews"] = [dict(shot("preview_0007.mp4", 10, a._signature()), lo=2
 c = a._preview_clip(25)
 ok([a._shown(f) is None for f in (10, 24, 25, 26)] == [True, True, False, True] and (c[0].first, c[1], c[2]) == (10, 25, 25)
    and [(m["lo"], m["hi"]) for m in a._marks()] == [(25, 26)], "one frame")
+# what the player shows is what a render takes
+S1 = a._signature(); S2 = dict(S1, detail="off"); F, P = a.fixer, a.project; P["fixes"] = []; P.pop("render", None); r.parts, r.older, r.state = [], [], ""
+def new(k, lo, asked, **kw):
+    f = f"preview_{k:04d}.mp4"; (a.dir / f).write_bytes(one.read_bytes()); p = dict(shot(f, lo, asked), pick=a.next_pick(), **kw); P["previews"].append(p); return p
+names = lambda *x: [int(p["file"][8:12]) for p in F.edits(S1, *(x or (0, 120)))]
+P["previews"] = []; p1 = new(11, 0, S1); ok(names() == [], "the video's own settings"); p2 = new(12, 40, S2); ok(names() == [12] and names(80, 120) == [], "other settings")
+p = new(17, 40, dict(S1, detail="strong")); ok(names() == [17], "only the top one of a pile"); P["previews"].remove(p)
+p3 = new(13, 50, S1); ok(names() == [12, 13] and a._shown(55) is p3 and a._shown(45) is p2, "own settings on top of others")
+a.player.goto(55); a._pick("preview_0012.mp4"); ok(names() == [12] and a._shown(55) is p2, "switched back"); ok("1 preview" in a.renderHint, a.renderHint)
+p4 = dict(new(14, 90, S2), hi=91); P["previews"][-1] = p4; ok(names() == [12], "a single frame stays out")
+P["render"] = dict(id="9", file=a.src, out=str(T / "o9.mp4"), size=S1["size"], source=list(a.source()), settings=S1, label="", asked=S1)
+F.begin_render(S1, 0, 120); x = F.fixes[0]; ok([y["preview"] for y in F.fixes] == ["preview_0012.mp4"] and (F.folder(x["id"]) / "raw_preview.mp4").exists() and not a.fixer.here["ok"], "in the list")
+F.take_previews(S1, 0, 120, True); ok(len(F.fixes) == 1 and not x["undo"], "resumed, nothing new")
+r.state = "paused"; r.parts = [dict(file=str(one), lo=0, hi=120, first=0, fps=[30, 1], label="", asked=S1)]; a._pick(str(one)); ok(a._shown(55) is r.parts[0] and names() == [12], "looking at the part while paused")
+a._pick("preview_0012.mp4"); a._pick("preview_0012.mp4"); a.removePreview(); F.take_previews(S1, 0, 120, True); ok(x["undo"], "removed while paused"); F.given_up(); ok(not F.fixes, "given up")
+p5 = new(15, 60, S2); F.begin_render(S1, 0, 120); P["render"]["finished"] = 1; Path(P["render"]["out"]).write_bytes(one.read_bytes()); r.state = ""; F.rendered([F.fixes[0]["id"]])
+ok(p5 not in P["previews"] and "preview" not in F.fixes[0] and F.fixes[0]["applied"] and not F._todo() and a._shown(5) is r.parts[0], "finished")
+a.player.goto(65); ok(F.here["text"] == "Preview", F.here); p6 = new(16, 60, S1); ok(F._todo() == [p6] and F.strip["text"] == "1 change to apply" and not F.here["ok"], "a new preview for the finished video")
+a._pick(str(one)); ok(not F._todo(), "the video is fine as it is"); P.update(fixes=[], previews=[]); P.pop("render")
 print(f"project: {checks} checks passed", flush=True); a.quit(); os._exit(0)
