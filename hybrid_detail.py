@@ -16,6 +16,7 @@ def blocks_of(f):
     """how unevenly the brightness steps between neighbours are spread over the 8-pixel grid of a decoded frame (CPU, about 1 ms).
     Taken before the deblocking: that hides the grid from a measure, not from the eye"""
     import numpy as np
+    if f.format.name[:4] in ("yuyv", "uyvy", "yvyu"): f = f.reformat(format="yuv422p")      # brightness and color in one plane
     p = f.planes[0]
     y = f.to_ndarray(format="gray") if f.format.components[0].bits != 8 or f.format.name[:3] in ("rgb", "bgr") else np.frombuffer(p, np.uint8).reshape(-1, p.line_size)[:f.height, :f.width]
     r = 0.

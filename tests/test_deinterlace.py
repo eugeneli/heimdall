@@ -118,4 +118,10 @@ with tempfile.TemporaryDirectory() as t:
             v = c.streams.video[0]; c.seek(L[max(0, k - 30)][0], stream=v, backward=True)
             x = next(x for x in c.decode(v) if x.pts >= L[k][0]); ok(x.pts == L[k][0] and np.array_equal(luma(x), L[k][1]), ("vfr seek", k))
     ok(D.grid([0, 1, 2, 2.6, 4], 1 / F, F)[0] is None and D.grid([0, 1, 5, 9, 11], 1 / F, F)[0] is None, "uneven times are no grid")
+    f = Path(t) / "start.avi"; film(f, "tff", "mpeg4"); d = D.make(Path(t) / "start.dei", f, "double", "tff")      # .avi: reading from just after the start
+    with av.open(d) as c: L = [(x.pts, luma(x)) for x in c.decode(c.streams.video[0])]
+    for k in range(1, 9):
+        for goal in (L[k][0], L[max(0, k - 2)][0]):
+            with av.open(d) as c: v = c.streams.video[0]; x = next(x for x in D.frames_at(c, v, goal, L[k][0]) if x.pts >= L[k][0]); ok(x.pts == L[k][0] and np.array_equal(luma(x), L[k][1]), ("near the start", k))
+    P = np.concatenate([[0], np.cumsum([20, 60] * 50)]); g = D.even(P, Fraction(1, 1000)); ok((g["fps"], g["n"]) == ("50", 201), ("half short, half long", g))
 print(f"deinterlace: {checks} checks passed")

@@ -234,6 +234,21 @@ F.begin_render(S1, 0, 120); r.state = "paused"; a._pick(video); F.take_previews(
 ok(sent() == [f3["id"]] and F.here["ok"], "looking at a paused render that has the fix in it")
 f3["inside"] = False; F.take_previews(S1, 0, 120, True); ok(not sent() and not F.here["ok"], "made during the pause, then switched off")
 r.state, r.parts = "", []; P.update(fixes=[], previews=[]); P.pop("render")
+# a finished part that is playing is free for the render as soon as a fix has to go in
+P["render"] = dict(id="12", file=a.src, out=str(T / "o12.mp4"), size=S1["size"], source=list(a.source()), settings=S1, label="", asked=S1, work="hy_play"); d = a.dir / "hy_play"; d.mkdir()
+f = d / "c_00000000_00000120.mp4"; f.write_bytes(one.read_bytes()); r.state, r.st = "running", dict(stage="upscaling", work="hy_play"); r._look(True); a.player.right.size = (64, 48)
+a.player.goto(0); a.player.play(); wait(lambda: str(f) in a.player.right.dec.open_); time.sleep(.2); ok(a.player.playing, "playing"); r.st["stage"] = "fixing"; r._look(True); t = time.time()
+while time.time() - t < 1.5:
+    wait(lambda: True)
+    try: os.replace(f, f.with_suffix(".x")); break
+    except PermissionError: time.sleep(.02)
+ok(not f.exists(), "let go of"); a.player.pause(); r.state, r.st, r.parts, r.files = "", {}, [], set(); r.hold = False; P.pop("render")
+# what goes wrong for a video that was open before isn't said about this one
+keep = a.engine, a.job, a._end_job; a.engine, a._end_job = "engine", lambda *q: None
+for old in (1, 0):
+    a.dismiss("engine"); a.job = dict(id="x", serial=a.serial - old, build=None, then=None, stage="starting")
+    a._engine("engine", dict(event="error", id="x", kind="problem", text="broken")); ok(("engine" in a.notices) == (not old), "whose error")
+a.dismiss("engine"); a.engine, a.job, a._end_job = keep
 # fewer frames than the file's header says, a menu that is out of date, and a resize while the video closes
 a.player.goto(110); a.player.resize(100); ok(a.player.target == 99 and a.player.total == 100, "behind the end"); a.player.resize(120)
 a.choose("detail", 99); a.choose("detail", -1); a.player.close(); a.player.refresh(); ok(a.player.total == 0, "closed")

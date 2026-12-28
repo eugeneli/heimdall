@@ -47,7 +47,8 @@ def even(P, tb):
     x = (np.asarray(P) - int(P[0])) * float(tb); r = (len(P) - 1) / x[-1]; k = np.arange(len(P))
     near = [(float(np.ptp(x * float(s) - k)), s) for s in STD if abs(float(s) - r) < .01 * r]
     if near and (np.rint(x * float(min(near)[1])) == k).all(): return dict(fps=str(min(near)[1]), t0=int(P[0]), n=len(P))
-    m = np.median(d); r = min(60.0, 1 / (float(d[np.abs(d - m) <= .25 * m].mean()) * float(tb))); s = min(STD, key=lambda x: abs(float(x) - r))
+    m = np.median(d); m = m if (np.abs(d - m) <= .25 * m).any() else np.sort(d)[len(d) // 2 - 1]      # half of the frames short, half long: the short ones
+    r = min(60.0, 1 / (float(d[np.abs(d - m) <= .25 * m].mean()) * float(tb))); s = min(STD, key=lambda x: abs(float(x) - r))
     fps = s if abs(float(s) - r) < .03 * r else Fraction(r).limit_denominator(1001)
     return dict(fps=str(fps), t0=int(P[0]), n=int(round(float((int(P[-1]) - int(P[0])) * tb * fps))) + 1)
 
@@ -132,7 +133,7 @@ class Container:
     def close(self): self.c.close()
 
     def seek(self, offset, *, stream=None, **k):
-        if stream is self.v: self.sought = offset // self.k; t = self.sought - 3 * self.v.half; return self.c.seek(t if offset else 0, stream=self.v.real, **k)
+        if stream is self.v: self.sought = offset // self.k; t = max(self.sought - 3 * self.v.half, min(0, self.v.real.start_time or 0)); return self.c.seek(t if offset else 0, stream=self.v.real, **k)      # (.avi files refuse a time before the start)
         self.sought = None if not offset else -1
         return self.c.seek(offset, stream=stream, **k)
 

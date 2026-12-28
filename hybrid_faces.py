@@ -92,7 +92,8 @@ def scan_faces(src, scan, cache, on=None):
         while len(fut) > keep or (fut and fut[0][0].done()):
             z, ix, t = fut.pop(0); r = z.result(); idx.extend(ix); faces.extend(r); th.extend(t)
             with open(old, "a") as f: f.write(json.dumps(dict(idx=ix, faces=r, thumb=t)) + "\n")
-    if first > 2000:
+    if len(idx) == len(W): go, it = None, ()                       # only the last file wasn't written yet
+    elif first > 2000:
         import deinterlace; pts = sorted(p.pts for p in deinterlace.shown(c, v)); go = pts[first]; i = first - 1
         it = deinterlace.frames_at(c, v, pts[first - 30], go)
     else: go, it = None, c.decode(v)

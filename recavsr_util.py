@@ -265,6 +265,7 @@ def _encoded(s, ao, t_from, duration):
                 k = min(gap, 48000); g = av.AudioFrame.from_ndarray(np.zeros((2, k), np.float32), format="fltp", layout="stereo")
                 g.sample_rate = 48000; gap -= k; yield from out(g)
         for g in rs.resample(f): yield from out(g)
+    for g in (rs.resample(None) or ()) if kind else (): yield from out(g)
     if bad[0]: say(f"  audio: skipped {bad[0]} corrupt source audio packet(s) during AAC transcode")
     yield from ao.encode(None)
 

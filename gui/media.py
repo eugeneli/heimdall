@@ -83,7 +83,7 @@ class Decoder(QObject):
         self._put(("rest",))
 
     def let_go(self, folder):
-        """close files in this folder, which are about to be deleted; whatever else is asked for goes on"""
+        """close files in this folder, which are about to be deleted or replaced, also one that is playing; whatever else is asked for goes on"""
         with self.cv: self.gone.add(str(folder)); self.cv.notify_all()
 
     def close(self):
@@ -96,8 +96,8 @@ class Decoder(QObject):
             with self.cv:
                 while not self.stop and self.job is None and not self.gone: self.cv.wait()
                 if self.stop: break
-                job, gen = self.job, self.gen; self.job = None; gone, self.gone = self.gone, set()
-            for p in [p for p in self.open_ if any(p.startswith(g) for g in gone)]: self._drop(p)
+                job, gen = self.job, self.gen; self.job = None
+            self._leave()
             if job is None: continue
             if job[0] == "rest":
                 for p in list(self.open_): self._drop(p)
@@ -105,8 +105,14 @@ class Decoder(QObject):
             try:
                 (self._seek if job[0] == "seek" else self._play)(gen, *job[1:])
             except Exception as e:
-                self._drop(job[1].path); self.failed.emit(f"{type(e).__name__}: {e}")
+                self._drop(job[1].path)
+                if self.gen == gen: self.failed.emit(f"{type(e).__name__}: {e}")
         for p in list(self.open_): self._drop(p)
+
+    def _leave(self):
+        """close what let_go() named"""
+        with self.cv: gone, self.gone = self.gone, set()
+        for p in [p for p in self.open_ if any(p.startswith(g) for g in gone)]: self._drop(p)
 
     def _drop(self, path):
         o = self.open_.pop(path, None); self.pos.pop(path, None)
@@ -168,9 +174,13 @@ class Decoder(QObject):
             if i < k: continue
             if not self._emit(gen, clip, i, self._image(f, o, size)): return
             if i + clip.first >= last: return
-            with self.cv:
-                while len(self.out) >= self.ahead and self.gen == gen and not self.stop: self.cv.wait()
-                if self.gen != gen: return
+            while True:
+                with self.cv:
+                    while len(self.out) >= self.ahead and self.gen == gen and not self.stop and not self.gone: self.cv.wait()
+                    if self.gen != gen: return
+                if not self.gone: break
+                self._leave()
+                if clip.path not in self.open_: return
 
 
 # ============================================================================================== sound

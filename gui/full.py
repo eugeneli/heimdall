@@ -210,7 +210,7 @@ class Full:
         class Writer(E.writer_class):
             """the pipeline's writer, but into parts; knows when to stop; hands copies to the live view"""
             def __init__(w, rt, path, *q, **k):
-                w.part, w.k, w.first, w.dropped, w.c, w.s, w.last = path, 0, A1, 0, None, None, (0, 0); seen["writer"] = w; super().__init__(rt, path, *q, **k)
+                w.part, w.k, w.first, w.dropped, w.c, w.s, w.last = path, 0, A1, 0, None, None, (0, 0); super().__init__(rt, path, *q, **k); seen["writer"] = w
 
             def open(w, path): pass                                        # opened with the first frame that is kept
 
@@ -251,7 +251,7 @@ class Full:
                 if not keep: me.store(Path(w.part), w.first, e)
 
         class Reader(E.reader_class):
-            def __init__(r, *q, **k): seen.setdefault("readers", []).append(r); super().__init__(*q, **k)
+            def __init__(r, *q, **k): super().__init__(*q, **k); seen.setdefault("readers", []).append(r)
 
             def get(r):
                 me.checkpoint(); return super().get()

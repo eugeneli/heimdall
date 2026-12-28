@@ -395,7 +395,7 @@ class Engine:
                 if w.n_seen % 4 == 0 or w.n_seen == total: me.say("upscaling", w.n_seen, total)
 
         class Reader(self.reader_class):
-            def __init__(r, *x, **k): live.setdefault("readers", []).append(r); super().__init__(*x, **k)
+            def __init__(r, *x, **k): super().__init__(*x, **k); live.setdefault("readers", []).append(r)
 
         self.R.Writer, H.Reader = Writer, Reader; self.say("upscaling", 0, total); stats = run / "stats.json"; t = time.time()
         part = Path(str(out) + ".part.mp4"); median = self.R.sl_median

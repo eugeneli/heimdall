@@ -301,6 +301,7 @@ class App(QObject):
 
     def _again(self, text=None):
         """the open video once more, with another way of deinterlacing, at the same place and with the same settings"""
+        if self.info is None: return                                         # (closed since)
         t, st, was, vol = self.player.target / float(self.info["fps"]), dict(self.project["settings"]), self.src, self.path; self.open(self.path)
         if self.src != was and self.path == vol:
             if not self.project["settings"] and not self.project["previews"] and not self.project.get("render"):
@@ -1009,7 +1010,8 @@ class App(QObject):
         if e == "ended":
             self.engine, self.loaded = None, False
             if self.build: self.build_skip.add(str(self.build["key"])); self.build = None; self.buildChanged.emit()
-            if j: self.notice("engine", f"The model stopped unexpectedly. Try again; details are in {DATA / 'engine.log'}."); self._end_job()
+            if j and j["serial"] == self.serial: self.notice("engine", f"The model stopped unexpectedly. Try again; details are in {DATA / 'engine.log'}.")
+            if j: self._end_job()
             self.engineChanged.emit(); return
         if e == "note" and m["kind"] == "no_neural":                                # a Mac: once per window
             if not self.told: self.told = True; self.notice("no_neural", NO_NEURAL)
@@ -1026,7 +1028,7 @@ class App(QObject):
                 j.update(stage=m["stage"], done=m["done"], total=m["total"])
                 if m["stage"] != "starting" and not self.loaded: self.loaded = True; self.engineChanged.emit()
             self.jobChanged.emit()
-        elif e == "note":
+        elif e == "note" and j["serial"] == self.serial:                               # (not of a video that was open before)
             if m["kind"] == "stepped_down": self.notice("engine", "{}x{} is over the memory limit; previewed at {}x{}.".format(*m["size"], *m["next"]))
             elif m["kind"] == "no_span": self.notice("engine", "SPAN model missing: small faces are only enlarged.")
         elif e == "preview_done":
@@ -1040,7 +1042,7 @@ class App(QObject):
             self._end_job(True); self.settingsChanged.emit(); self.player.refresh()
         elif e == "fix_done": self._end_job(True, m)
         elif e in ("error", "cancelled"):
-            if e == "error": self.notice("engine", m["text"] if m["kind"] == "problem" else f"That failed. Details are in {DATA / 'engine.log'}.")
+            if e == "error" and j["serial"] == self.serial: self.notice("engine", m["text"] if m["kind"] == "problem" else f"That failed. Details are in {DATA / 'engine.log'}.")
             self._end_job()
 
     def _end_job(self, ok=False, *a):

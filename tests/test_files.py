@@ -380,4 +380,32 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as T:
         for L in (there, sent, made): L.clear()
         s = S(f, 0., 0., gain); s.th.join(20); ok(len(sent) > 30 and all(there) and sent == made, ("sound blocks", gain, len(sent), there.count(False)))
     media.ctypes = real
+
+    # a face scan that broke off after its last batch, in a video that ends with a very short shot
+    import hybrid_faces as HF; T = Path(T)
+    f = T / "scan.mp4"; film(f, 2403); E = [0, 2400, 2403]; X = sorted({int(a + (b - a) * (i + .5) / n) for a, b in zip(E, E[1:]) for n in [max(3, (b - a) // 60)] for i in range(n)})
+    J = T / "faces_x.json"; J.with_suffix(".part").write_text("".join(json.dumps(dict(idx=X[k:k + 100], faces=[[]] * len(X[k:k + 100]), thumb=[[1.] * 576] * len(X[k:k + 100]))) + "\n" for k in range(0, len(X), 100)))
+    ok(X[-1] == 2402 and HF.scan_faces(str(f), dict(frames=2403, cuts=[2400]), J)["idx"] == X and J.exists(), "face scan, all but the last file")
+    from PySide6.QtCore import Qt
+    # a playing file is let go of at once, whether its frames are taken or wait
+    f = T / "c_play.mp4"; film(f, 600); i = media.probe(str(f)); clip = media.Clip(f, media.Index(i["t0"], i["tb"], i["fps"], 600)); other = media.Clip(T / "scan.mp4", media.Index(i["t0"], i["tb"], i["fps"], 2403))
+    for playing in (clip, other):
+        d = media.Decoder(); bad = []; d.failed.connect(bad.append, Qt.ConnectionType.DirectConnection)
+        d.seek(clip, 5, (64, 48)); t = time.time()
+        while not d.take() and time.time() - t < 5: time.sleep(.01)
+        d.play(playing, 0, (64, 48), 599); time.sleep(.5); d.let_go(f); time.sleep(.5); g = f.with_name("moved.mp4"); os.replace(f, g); os.replace(g, f)
+        L = d.take(); time.sleep(.3); ok(len(L) == 8 and bool(d.take()) == (playing is other) and not bad, ("let go while playing", playing is other)); d.close()
+    # sound that is converted keeps its end
+    f = T / "tail.mkv"; film(f, 30, sound=("pcm_s16le", 44100, "mono"))
+    class Sink:
+        n = 0
+        def encode(s, g): s.n += g.samples if g else 0; return []
+    s = Sink()
+    with av.open(str(f)) as c: list(U._encoded(c, s, 0., 9.)); m = sum(x.samples for p in av.open(str(f)).demux(audio=0) for x in p.decode()) * 48000 / 44100
+    ok(abs(s.n - m) <= 2, ("the end of the sound", s.n, m))
+    # the command line's worker starts in the folder it was called from
+    import segments; got = []; old = os.getcwd(); os.chdir(T)
+    try: segments.run_child([sys.executable, "-I", "-c", "import os; print(os.path.exists('tail.mkv'))"], T / "child.log", got.append)
+    finally: os.chdir(old)
+    ok(got == ["True"], ("relative paths", got))
 print(f"files: {checks} checks passed", file=SAY, flush=True); os._exit(0)

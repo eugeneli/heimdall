@@ -73,7 +73,7 @@ class Job:
 
 def run_child(cmd, log, on_line):
     with open(log, "a", encoding="utf-8") as lf:
-        p = subprocess.Popen(cmd, cwd=str(HERE), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              encoding="utf-8", errors="replace", bufsize=1)
         for line in p.stdout:
             lf.write(line); lf.flush()

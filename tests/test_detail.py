@@ -34,7 +34,8 @@ assert share(wire, base, blocks=.9).max() == 0
 mosaic = base.reshape(H // 8, 8, W // 8, 8).mean((1, 3)).repeat(8, 0).repeat(8, 1)
 assert KD.blocks_of(frame(wire)) < KD.BLOCKS_FREE and KD.blocks_of(frame(base + rng.normal(size=base.shape) * 8)) < KD.BLOCKS_FREE
 assert KD.blocks_of(frame(mosaic)) > KD.BLOCKS_FULL and KD.blocks_of(frame(base * 0)) == 0
-print("detail: 8 checks passed")
+f = frame(wire).reformat(format="yuv422p"); assert all(abs(KD.blocks_of(f.reformat(format=n)) - KD.blocks_of(f)) < .01 for n in ("yuyv422", "uyvy422")), "packed brightness and color"
+print("detail: 9 checks passed")
 
 # grain like the source: a grainy source gets about its own grain back, a clean one next to nothing
 import hybrid_grain as GR
