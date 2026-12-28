@@ -64,6 +64,8 @@ for n in (60, 36000):
     ok(got == [(n - 20, n), (n - 20, n - 9), (n - 20, n - 19), (n - 1, n), (0, n), (0, 1)], got)
     a.project["part"] = [n // 3, n // 2]; a.changed.emit(); a.settingsChanged.emit(); wait(lambda: False, .1); L, R = bars(); at = lambda f: f / (n - 1) * tl.width()
     ok(abs(L.x() + L.width() - at(n // 3)) < .6 and abs(R.x() - at(n // 2 - 1)) < .6 and tl.width() > 300, (L.width(), R.x(), at(n // 3), at(n // 2 - 1)))
+for lo, hi, text, name in ((61, 62, "0:02.03 to 0:02.06", " 0.02.03-0.02.06"), (1799, 1800, "0:59.96 to 1:00.00", " 0.59.96-1.00.00"), (60, 360, "0:02 to 0:12", " 0.02-0.12"), (0, 36000, "", "")):
+    a.project["part"] = [lo, hi]; ok((a._part_info()["text"], a.part_name()) == (text, name), (a._part_info()["text"], a.part_name()))
 a.info, a.project = keep; del a._settings_moved; a.changed.emit(); a.settingsChanged.emit()
 
 r = a.render; a.project["render"] = dict(id="1")

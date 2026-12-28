@@ -35,9 +35,9 @@ def write_json(path, d):
             time.sleep(.02)
 
 
-def time_label(sec, whole=False):
-    sec = max(0, int(sec)); h, m, s = sec // 3600, sec % 3600 // 60, sec % 60
-    return f"{h}:{m:02d}:{s:02d}" if h or whole else f"{m}:{s:02d}"
+def time_label(sec, whole=False, fine=False):
+    c = max(0, int(sec * 100 + 1e-6)); sec = c // 100; h, m, s = sec // 3600, sec % 3600 // 60, sec % 60
+    return (f"{h}:{m:02d}:{s:02d}" if h or whole else f"{m}:{s:02d}") + (f".{c % 100:02d}" if fine else "")
 
 
 def length_label(sec):
@@ -740,12 +740,16 @@ class App(QObject):
         else: self.project["part"] = [lo, hi]
         self.save_timer.start(); self.settingsChanged.emit()
 
+    def _part_times(self):
+        """where the part starts and ends, with hundredths if it is shorter than 10 seconds"""
+        fps = float(self.info["fps"]); lo, hi = self.part(); return [time_label(f / fps, self._seconds() >= 3600, hi - lo < 10 * fps) for f in (lo, hi)]
+
     def part_name(self):
-        lo, hi = self.part(); return "" if hi - lo >= self.info["frames"] else f" {self.timeAt(lo)}-{self.timeAt(hi)}".replace(":", ".")
+        lo, hi = self.part(); return "" if hi - lo >= self.info["frames"] else " " + "-".join(self._part_times()).replace(":", ".")
 
     def _part_info(self):
         if not self.info: return dict(on=False, lo=0, hi=1, text="")
-        lo, hi = self.part(); on = hi - lo < self.info["frames"]; return dict(on=on, lo=lo, hi=hi, text=f"{self.timeAt(lo)} to {self.timeAt(hi)}" if on else "")
+        lo, hi = self.part(); on = hi - lo < self.info["frames"]; return dict(on=on, lo=lo, hi=hi, text=" to ".join(self._part_times()) if on else "")
 
     partInfo = Property("QVariantMap", _part_info, notify=settingsChanged)
 
