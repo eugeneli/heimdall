@@ -52,6 +52,20 @@ shot = lambda n, lo, asked: dict(file=n, first=lo, lo=lo, hi=lo + 30, fps=[30, 1
 from PySide6.QtQml import QQmlExpression
 a.open(str(one)); ok(wait(lambda: a.scanned), "scan"); x = QQmlExpression(e_.rootContext(), w, "App.jump(1)"); x.evaluate()
 ok(not x.hasError() and a.player.target == 30, "jump"); a.player.goto(0)
+
+# [ and ]: exactly the frame on screen, however short the video is, and the other end stays
+def items(o): return [o] + [x for k in o.childItems() for x in items(k)]
+def bars(): return sorted((o for o in items(w.contentItem()) if o.property("color") and o.property("color").name(o.property("color").NameFormat.HexArgb) == "#b8151516"), key=lambda o: o.x())
+keep = a.info, a.project; tl = [o for o in items(w.contentItem()) if o.metaObject().indexOfProperty("hoverX") >= 0][0]
+for n in (60, 36000):
+    a.info, a.project, got = dict(keep[0], frames=n), dict(keep[1]), []
+    a._settings_moved = lambda: 0; a.save_timer.stop()
+    for side, at in ((-1, n - 20), (1, n - 10), (1, n - 20), (-1, n - 1), (0, 5), (1, 0)): a.player.target = at; a.setPart(side); a.save_timer.stop(); got.append(a.part())
+    ok(got == [(n - 20, n), (n - 20, n - 9), (n - 20, n - 19), (n - 1, n), (0, n), (0, 1)], got)
+    a.project["part"] = [n // 3, n // 2]; a.changed.emit(); a.settingsChanged.emit(); wait(lambda: False, .1); L, R = bars(); at = lambda f: f / (n - 1) * tl.width()
+    ok(abs(L.x() + L.width() - at(n // 3)) < .6 and abs(R.x() - at(n // 2 - 1)) < .6 and tl.width() > 300, (L.width(), R.x(), at(n // 3), at(n // 2 - 1)))
+a.info, a.project = keep; del a._settings_moved; a.changed.emit(); a.settingsChanged.emit()
+
 r = a.render; a.project["render"] = dict(id="1")
 r.state, r._read, r._learn = "running", lambda: dict(state="running", notes=["no_span", "no_pose"]), lambda: None; A_ = __import__("render")
 keep, A_.alive = A_.alive, lambda d: True

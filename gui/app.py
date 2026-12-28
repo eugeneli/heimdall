@@ -733,9 +733,9 @@ class App(QObject):
     def setPart(self, side):
         """the part starts (-1) or ends (1) at the frame on screen; 0: the whole video again"""
         if not self.info or self.render.locked: return
-        n, f = self.info["frames"], self.player.target; lo, hi = self.part(); least = 1 if MAC else min(n, round(float(self.info["fps"])))
-        if side < 0: lo = min(f, n - least); hi = hi if hi >= lo + least else n
-        elif side > 0: hi = max(f + 1, least); lo = lo if lo <= hi - least else 0
+        n, f = self.info["frames"], self.player.target; lo, hi = self.part()
+        if side < 0: lo = min(f, n - 1); hi = hi if hi > lo else n
+        elif side > 0: hi = f + 1; lo = lo if lo < hi else 0
         if not side or hi - lo >= n: self.project.pop("part", None)
         else: self.project["part"] = [lo, hi]
         self.save_timer.start(); self.settingsChanged.emit()
