@@ -11,7 +11,7 @@ from player import Side
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = dict(original="Original", current="Current", upright="Tilted face fix", span="SPAN", bicubic="Bicubic", preview="Preview")
-TIPS = dict(upright="The same model as Current, but it sees the tilted face upright.")
+TIPS = dict(upright="Best for faces that are tilted or sideways.")
 fixed = lambda v: "Fixed: " + NAMES[v].removesuffix(" fix")
 LENGTHS = [(1, "1 s"), (5, "5 s"), (15, "15 s"), (60, "Shot")]          # a whole shot: at most a minute
 LEAST = 12                                          # frames
